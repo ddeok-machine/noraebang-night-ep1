@@ -3,7 +3,7 @@
 #   Capture one PNG per room (needs a real window, not --headless):
 #     godot --path . -- --capture-map
 #   Capture 1학년 3반 (whole room, then at its door with the keycap), 2층 복도, 빈 교실, 문방구,
-#   보람 in each of her four facings in 1학년 3반, and Map 02's 거실:
+#   보람 in each of her four facings and mid-walk right and left in 1학년 3반, and Map 02's 거실:
 #     godot --path . -- --capture-rooms
 #   Capture the HUD (hearts 3.5, 눈치 3, DDEOK 12):
 #     godot --path . -- --capture-hud
@@ -1375,7 +1375,8 @@ func _run_capture_alley() -> void:
 
 ## The rooms dressed in build 3c: [room, spawn, file]. A spawn of "" stands in the middle of the
 ## room, "right" 8 m right of it (the 2층 복도 is wider than the frame), a name stands at that door.
-## An optional 4th entry turns 보람 to that view.
+## An optional 4th entry turns 보람 to that view; "walk_right" / "walk_left" holds the key down
+## so the shot is taken mid-walk.
 const ROOM_SHOTS := [
 	["classroom_1_3", "", "classroom_1_3"],
 	["classroom_1_3", "from_hallway_1f", "classroom_1_3_door"],
@@ -1386,6 +1387,8 @@ const ROOM_SHOTS := [
 	["classroom_1_3", "", "boram_back", "back"],
 	["classroom_1_3", "", "boram_left", "left"],
 	["classroom_1_3", "", "boram_right", "right"],
+	["classroom_1_3", "", "boram_walk_right", "walk_right"],
+	["classroom_1_3", "", "boram_walk_left", "walk_left"],
 	["living_room", "", "living_room"],
 	# Last: the shopkeeper's greeting stays on screen into whatever is shot next.
 	["stationery", "", "stationery"],
@@ -1402,7 +1405,11 @@ func _run_capture_rooms() -> void:
 			player.place((room.bounds_left + room.bounds_right) / 2.0, 0)
 		elif shot[1] == "right":
 			player.place((room.bounds_left + room.bounds_right) / 2.0 + 8.0, 0)
-		if shot.size() > 3:
+		var held := ""
+		if shot.size() > 3 and shot[3].begins_with("walk_"):
+			held = "move_" + shot[3].trim_prefix("walk_")
+			Input.action_press(held)
+		elif shot.size() > 3:
 			player.set_facing(shot[3])
 		room.update_camera()
 		for i in 8:
@@ -1415,6 +1422,11 @@ func _run_capture_rooms() -> void:
 		img.resize(480, 270)
 		var lum := _mean_luminance(img)
 		print("%s  %s  luminance %.4f  keycap %s" % [shot[2], path, lum, str(key_prompt.visible)])
+		if held != "":
+			var shown: String = player.get_node("Sprite").texture.resource_path.get_file()
+			print("  walking: %s" % shown)
+			ok = ok and shown.begins_with(shot[3])
+			Input.action_release(held)
 		if lum < 0.01:
 			print("FAIL: %s is (nearly) black" % shot[2])
 			ok = false

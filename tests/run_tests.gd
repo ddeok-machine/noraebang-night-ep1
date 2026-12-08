@@ -52,6 +52,7 @@ func _initialize() -> void:
 	_test_movement_pure()
 	await _test_player()
 	await _test_player_sprite()
+	await _test_player_walk()
 	_test_map_graph()
 	await _test_map_walk()
 	await _test_world_launch()
@@ -689,24 +690,12 @@ func _test_player_sprite() -> void:
 	var rest: float = sprite.position.y
 	for pair in [["move_right", "right"], ["move_left", "left"], ["move_up", "back"], ["move_down", "front"]]:
 		await _press(pair[0])
-		check(p.facing == pair[1] and sprite.texture == textures[pair[1]], "%s turns her %s" % pair)
-		await _frames(3)
-		check(p.facing == pair[1] and is_equal_approx(sprite.position.y, rest), "idle: still facing %s, no bob" % pair[1])
-
-	var x0: float = p.position.x
-	var low := INF
-	var high := -INF
-	_key("move_right", true)
-	var started := Time.get_ticks_msec()
-	while Time.get_ticks_msec() - started < 300:
+		# process_frame fires before the nodes run: one more, so she has seen the release.
 		await process_frame
-		low = minf(low, sprite.position.y - rest)
-		high = maxf(high, sprite.position.y - rest)
-	_key("move_right", false)
-	await _frames(2)
-	check(p.position.x > x0 and high > 0.0, "she bobs while walking")
-	check(low >= -0.0001 and high <= float(data["walk_bob_m"]) + 0.0001, "the bob stays within walk_bob_m (%.4f to %.4f)" % [low, high])
-	check(is_equal_approx(sprite.position.y, rest), "back to rest when stopped")
+		check(p.facing == pair[1] and sprite.texture == textures[pair[1]], "%s turns her %s" % pair)
+		await _until(func(): return is_equal_approx(p.position.z, p.lane_z(p.lane)))
+		await _frames(2)
+		check(p.facing == pair[1] and is_equal_approx(sprite.position.y, rest), "idle: still facing %s, no bob" % pair[1])
 
 	p.place(world.room.bounds_right, 0)
 	_key("move_right", true)
@@ -721,6 +710,129 @@ func _test_player_sprite() -> void:
 		await _press(action)
 		check(p.facing == "back", "locked: %s doesn't change the facing" % action)
 	p.movement_locked = false
+	await _stop_world(world)
+	_clean_world_saves()
+
+
+## [lowest, highest] sprite height above `rest` over `msec` of frames.
+func _bob_range(sprite: Sprite3D, rest: float, msec: int) -> Array:
+	var low := INF
+	var high := -INF
+	var started := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - started < msec:
+		await process_frame
+		low = minf(low, sprite.position.y - rest)
+		high = maxf(high, sprite.position.y - rest)
+	return [low, high]
+
+
+## [visible feet y, visible height] of the sprite's current texture, in the player's space.
+func _sprite_extent(sprite: Sprite3D) -> Array:
+	var used: Rect2i = sprite.texture.get_image().get_used_rect()
+	var half: float = sprite.texture.get_height() / 2.0
+	return [sprite.position.y + (half - used.end.y) * sprite.pixel_size, used.size.y * sprite.pixel_size]
+
+
+func _test_player_walk() -> void:
+	print("Player walk frames")
+	var world: Node = await _start_world()
+	var p: Node3D = world.player
+	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(p.character_path))
+	var sprite := p.get_node("Sprite") as Sprite3D
+	var rest: float = sprite.position.y
+	var pixel_size: float = sprite.pixel_size
+	check(data["walk_order"] == [0.0, 1.0, 2.0, 1.0] and data["walk_fps"] == 8.0, "walk order 1-2-3-2 at 8 fps")
+	for side in ["left", "right"]:
+		var paths: Array = data["walk"][side]
+		check(paths.size() == 3, "three %s walk frames" % side)
+		for path in paths:
+			var tex := load(path) as Texture2D
+			check(tex != null and tex.get_size() == Vector2(384, 640), "%s loads, 384x640" % path.get_file())
+			check(tex != null and tex.get_image().has_mipmaps() and not tex.get_image().is_compressed(), "%s: mipmaps, not recompressed" % path.get_file())
+			sprite.texture = tex
+			var extent := _sprite_extent(sprite)
+			check(absf(extent[0]) <= 0.01 and absf(extent[1] - 1.2) <= 0.01, "%s: feet at %.4f, height %.4f" % [path.get_file(), extent[0], extent[1]])
+
+	for pair in [["move_right", "right"], ["move_left", "left"]]:
+		var side: String = pair[1]
+		var frames: Array = data["walk"][side]
+		var still: String = data["views"][side]
+		# Start at the far wall so the whole cycle fits in the room.
+		p.place(world.room.bounds_left if side == "right" else world.room.bounds_right, 0)
+		await _frames(3)
+		# Twice: a second walk starts at frame 1 again.
+		for attempt in [[8, "first walk"], [2, "walking again"]]:
+			var seen: Array = []
+			var low := 0.0
+			var high := 0.0
+			var x0: float = p.position.x
+			_key(pair[0], true)
+			var started := Time.get_ticks_msec()
+			while seen.size() < attempt[0] and Time.get_ticks_msec() - started < 3000:
+				await process_frame
+				var shown: String = sprite.texture.resource_path
+				if p.position.x != x0 and (seen.is_empty() or seen[-1] != shown):
+					seen.append(shown)
+				low = minf(low, sprite.position.y - rest)
+				high = maxf(high, sprite.position.y - rest)
+			var expected: Array = [0, 1, 2, 1, 0, 1, 2, 1].slice(0, attempt[0]).map(func(i): return frames[i])
+			check(seen == expected, "%s, %s: frames 1,2,3,2 in order (%s)" % [side, attempt[1], str(seen.map(func(s): return s.get_file()))])
+			check(is_zero_approx(low) and is_zero_approx(high), "%s: no bob while walking" % side)
+			check(sprite.pixel_size == pixel_size, "%s: same pixel_size on a walk frame" % side)
+			var extent := _sprite_extent(sprite)
+			check(absf(extent[0]) <= 0.01 and absf(extent[1] - 1.2) <= 0.01, "%s walking: feet at y = 0, 1.2 m" % side)
+			_key(pair[0], false)
+			await process_frame
+			await process_frame
+			check(sprite.texture.resource_path == still, "%s: releasing the key shows the still at once" % side)
+			extent = _sprite_extent(sprite)
+			check(absf(extent[0]) <= 0.01 and absf(extent[1] - 1.2) <= 0.01, "%s still: feet at y = 0, 1.2 m" % side)
+
+		# Into the wall.
+		p.place(world.room.bounds_right if side == "right" else world.room.bounds_left, 0)
+		_key(pair[0], true)
+		await _frames(4)
+		check(p.facing == side and sprite.texture.resource_path == still, "%s: walking into the wall shows the still" % side)
+		_key(pair[0], false)
+
+		# Locked mid-walk, with the key still held.
+		p.place(0.0, 0)
+		_key(pair[0], true)
+		await _frames(4)
+		check(sprite.texture.resource_path in frames, "%s: walking before the lock" % side)
+		p.movement_locked = true
+		await process_frame
+		await process_frame
+		check(sprite.texture.resource_path == still and is_equal_approx(sprite.position.y, rest), "%s: movement_locked shows the still" % side)
+		_key(pair[0], false)
+		p.movement_locked = false
+		await _frames(2)
+
+	# W / S while walking keeps the side frames.
+	p.place(world.room.bounds_left, 0)
+	_key("move_right", true)
+	await _frames(3)
+	_key("move_up", true)
+	var kept := true
+	for i in 4:
+		await process_frame
+		kept = kept and p.facing == "right" and sprite.texture.resource_path in data["walk"]["right"]
+	_key("move_up", false)
+	_key("move_right", false)
+	check(p.lane == 1 and kept, "a lane step while walking keeps the walk frames")
+
+	# Front and back: the stills, hopping during the lane step.
+	p.place(0.0, 0)
+	await _frames(2)
+	for pair in [["move_up", "back"], ["move_down", "front"]]:
+		_key(pair[0], true)
+		var bob: Array = await _bob_range(sprite, rest, 120)
+		check(sprite.texture.resource_path == data["views"][pair[1]], "%s: the still while stepping" % pair[1])
+		_key(pair[0], false)
+		check(bob[1] > 0.0 and bob[0] >= -0.0001 and bob[1] <= float(data["walk_bob_m"]) + 0.0001, "%s: bobs within walk_bob_m (%.4f to %.4f)" % [pair[1], bob[0], bob[1]])
+		await _until(func(): return is_equal_approx(p.position.z, p.lane_z(p.lane)))
+		await _frames(2)
+		check(is_equal_approx(sprite.position.y, rest), "%s: back to rest on arrival" % pair[1])
 	await _stop_world(world)
 	_clean_world_saves()
 

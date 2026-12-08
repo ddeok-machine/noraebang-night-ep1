@@ -9,6 +9,12 @@
     "left": "res://art/characters/boram/boram_left.png",
     "right": "res://art/characters/boram/boram_right.png"
   },
+  "walk": {
+    "left": ["res://art/characters/boram/walk_left_1.png", "res://art/characters/boram/walk_left_2.png", "res://art/characters/boram/walk_left_3.png"],
+    "right": ["res://art/characters/boram/walk_right_1.png", "res://art/characters/boram/walk_right_2.png", "res://art/characters/boram/walk_right_3.png"]
+  },
+  "walk_order": [0, 1, 2, 1],
+  "walk_fps": 8.0,
   "walk_bob_m": 0.03,
   "walk_bob_hz": 4.0
 }
