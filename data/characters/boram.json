@@ -1,0 +1,14 @@
+{
+  "height_m": 1.2,
+  "canvas_px": [256, 640],
+  "body_px": 600,
+  "sole_pad_px": 8,
+  "views": {
+    "front": "res://art/characters/boram/boram_front.png",
+    "back": "res://art/characters/boram/boram_back.png",
+    "left": "res://art/characters/boram/boram_left.png",
+    "right": "res://art/characters/boram/boram_right.png"
+  },
+  "walk_bob_m": 0.03,
+  "walk_bob_hz": 4.0
+}

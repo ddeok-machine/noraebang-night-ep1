@@ -51,6 +51,7 @@ func _initialize() -> void:
 	await _test_stage()
 	_test_movement_pure()
 	await _test_player()
+	await _test_player_sprite()
 	_test_map_graph()
 	await _test_map_walk()
 	await _test_world_launch()
@@ -649,6 +650,79 @@ func _test_player() -> void:
 	p.queue_free()
 	room.queue_free()
 	await _frames(1)
+
+
+func _key(action: String, pressed: bool) -> void:
+	var e := InputEventAction.new()
+	e.action = action
+	e.pressed = pressed
+	Input.parse_input_event(e)
+
+
+func _test_player_sprite() -> void:
+	print("Player sprite")
+	var world: Node = await _start_world()
+	var p: Node3D = world.player
+	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(p.character_path))
+	var sprite := p.get_node_or_null("Sprite") as Sprite3D
+	check(sprite != null and p.find_children("*", "MeshInstance3D", true, false).is_empty(), "보람 is a Sprite3D \"Sprite\", with no mesh left")
+	check(p.facing == "front", "a new game starts facing front")
+	var textures := {}
+	for view in ["front", "back", "left", "right"]:
+		p.set_facing(view)
+		textures[view] = sprite.texture
+		check(sprite.texture != null and sprite.texture.resource_path == data["views"][view], "the %s texture loads from the JSON" % view)
+		check(sprite.texture.get_image().has_mipmaps(), "the %s texture is imported with mipmaps" % view)
+		# The opaque pixels' extent in the player's space (the canvas is centred on the sprite).
+		var used: Rect2i = sprite.texture.get_image().get_used_rect()
+		var half: float = sprite.texture.get_height() / 2.0
+		var feet: float = sprite.position.y + (half - used.end.y) * sprite.pixel_size
+		var height: float = used.size.y * sprite.pixel_size
+		check(absf(feet) <= 0.01, "%s: the visible feet are at y = 0 (%.4f)" % [view, feet])
+		check(absf(height - 1.2) <= 0.01, "%s: she is 1.2 m tall (%.4f)" % [view, height])
+	check(sprite.billboard == BaseMaterial3D.BILLBOARD_DISABLED and sprite.axis == Vector3.AXIS_Z, "flat, facing +Z, no billboard")
+	check(sprite.shaded and sprite.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON, "lit by the room and casts shadows")
+	check(sprite.alpha_cut == SpriteBase3D.ALPHA_CUT_OPAQUE_PREPASS and sprite.texture_filter == BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, "opaque pre-pass, linear with mipmaps")
+
+	p.place((world.room.bounds_left + world.room.bounds_right) / 2.0, 0)
+	check(p.facing == "front", "place() turns her to the front")
+	var rest: float = sprite.position.y
+	for pair in [["move_right", "right"], ["move_left", "left"], ["move_up", "back"], ["move_down", "front"]]:
+		await _press(pair[0])
+		check(p.facing == pair[1] and sprite.texture == textures[pair[1]], "%s turns her %s" % pair)
+		await _frames(3)
+		check(p.facing == pair[1] and is_equal_approx(sprite.position.y, rest), "idle: still facing %s, no bob" % pair[1])
+
+	var x0: float = p.position.x
+	var low := INF
+	var high := -INF
+	_key("move_right", true)
+	var started := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - started < 300:
+		await process_frame
+		low = minf(low, sprite.position.y - rest)
+		high = maxf(high, sprite.position.y - rest)
+	_key("move_right", false)
+	await _frames(2)
+	check(p.position.x > x0 and high > 0.0, "she bobs while walking")
+	check(low >= -0.0001 and high <= float(data["walk_bob_m"]) + 0.0001, "the bob stays within walk_bob_m (%.4f to %.4f)" % [low, high])
+	check(is_equal_approx(sprite.position.y, rest), "back to rest when stopped")
+
+	p.place(world.room.bounds_right, 0)
+	_key("move_right", true)
+	await _frames(4)
+	check(p.facing == "right" and is_equal_approx(sprite.position.y, rest), "pushing against the wall: faces it, no bob")
+	_key("move_right", false)
+
+	p.place(0.0, 0)
+	p.set_facing("back")
+	p.movement_locked = true
+	for action in ["move_right", "move_left", "move_up", "move_down"]:
+		await _press(action)
+		check(p.facing == "back", "locked: %s doesn't change the facing" % action)
+	p.movement_locked = false
+	await _stop_world(world)
+	_clean_world_saves()
 
 
 func _door_list(room: Node) -> Array:
