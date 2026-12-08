@@ -27,9 +27,7 @@ var checks := 0
 
 func _initialize() -> void:
 	await process_frame
-	var real_save := GameStateScript.SAVE_PATH
-	var real_existed := FileAccess.file_exists(real_save)
-	var real_before := FileAccess.get_file_as_bytes(real_save) if real_existed else PackedByteArray()
+	var real_before := _real_saves()
 	var real_settings := Settings.PATH
 	var real_settings_existed := FileAccess.file_exists(real_settings)
 	var real_settings_before := FileAccess.get_file_as_bytes(real_settings) if real_settings_existed else PackedByteArray()
@@ -97,13 +95,27 @@ func _initialize() -> void:
 	await _test_items_fight()
 	await _test_shop()
 	await _test_party()
+	await _test_title()
 	check(_real_song_md5s() == song_files_before, "the tests leave the real song JSON and labels file byte-identical")
 	check(FileAccess.get_file_as_bytes(project_path) == project_before, "the fight tests leave project.godot byte-identical")
-	check(FileAccess.file_exists(real_save) == real_existed and (not real_existed or FileAccess.get_file_as_bytes(real_save) == real_before), "the real save was never touched by the run")
+	check(_real_saves() == real_before, "the real saves (the slots and the old single save) were never touched by the run")
 	check(FileAccess.file_exists(real_settings) == real_settings_existed and (not real_settings_existed or FileAccess.get_file_as_bytes(real_settings) == real_settings_before), "the real settings file was never touched by the run")
 	_clean_world_saves()
 	print("\n%d checks, %d failed" % [checks, failures])
 	quit(1 if failures > 0 else 0)
+
+
+## The player's real save files: path -> bytes, for those that exist.
+func _real_saves() -> Dictionary:
+	var out := {}
+	var paths: Array = [GameStateScript.LEGACY_SAVE_PATH]
+	for n in range(1, GameStateScript.slot_count() + 1):
+		paths.append(GameStateScript.slot_path(n))
+	for path in paths:
+		for suffix in ["", ".bak"]:
+			if FileAccess.file_exists(path + suffix):
+				out[path + suffix] = FileAccess.get_file_as_bytes(path + suffix)
+	return out
 
 
 func check(cond: bool, label: String) -> void:
@@ -362,7 +374,7 @@ func _test_saves() -> void:
 	check(not FileAccess.file_exists(gs.save_path + ".tmp"), "atomic write leaves no temp file")
 	check(not FileAccess.file_exists(gs.save_path + ".bak"), "no .bak on first save")
 	var env = JSON.parse_string(_read(gs.save_path))
-	check(env["game"] == "noraebang-night" and int(env["save_version"]) == 4 and env["state_version"] == "0.4", "envelope fields")
+	check(env["game"] == "noraebang-night" and int(env["save_version"]) == 5 and env["state_version"] == "0.4", "envelope fields")
 	check(not env["state"].has("leaks"), "leaks are not saved")
 
 	var other := make_gs()
@@ -541,7 +553,7 @@ func _test_stage() -> void:
 	var stage := packed.instantiate()
 	root.add_child(stage)
 	await process_frame
-	check(ProjectSettings.get_setting("application/run/main_scene") == "res://scenes/map_01.tscn", "Map 01 is the main scene")
+	check(ProjectSettings.get_setting("application/run/main_scene") == "res://scenes/title.tscn", "the title is the main scene")
 	check(stage.find_children("*", "Camera3D", true, false).size() == 1, "exactly one Camera3D")
 	check(stage.find_children("*", "Light3D", true, false).size() == 1, "exactly one light")
 	var envs := stage.find_children("*", "WorldEnvironment", true, false)
@@ -2922,6 +2934,8 @@ func _test_keycap() -> void:
 	player.movement_locked = false
 	await _until(func(): return keycap.visible)
 	check(keycap.visible, "movement free again: the keycap is back")
+	# The 교탁 is a search spot: a dealt note or health item would open a popup, not the text box.
+	world.layout["lectern"] = {"kind": "empty"}
 	await _press("confirm")
 	await _until(func(): return world.text_is_open() and not keycap.visible)
 	check(world.text_is_open() and not keycap.visible, "while the text box is open the keycap is hidden")
@@ -3872,13 +3886,13 @@ func _test_build_4b() -> void:
 	var sheet := SongSheet.parse(FileAccess.get_file_as_string(SHEET_PATH))
 
 	# Sandboxed saves.
-	var real := GameStateScript.SAVE_PATH
+	var real := GameStateScript.slot_path(1)
 	var box := GameStateScript.SANDBOX_PATH
 	check(GameStateScript.resolve_save_path(PackedStringArray(["--fight", "eunju", "--fight-auto", "right"])) == box, "sandbox: --fight-auto")
 	check(GameStateScript.resolve_save_path(PackedStringArray(["--capture-fight"])) == box and GameStateScript.resolve_save_path(PackedStringArray(["--capture-hud"])) == box, "sandbox: --capture-*")
 	check(GameStateScript.resolve_save_path(PackedStringArray(), PackedStringArray(["-s", "res://tests/run_tests.gd"])) == box, "sandbox: the test runner (-s script run)")
 	check(GameStateScript.resolve_save_path(PackedStringArray(["--sandbox"])) == box, "sandbox: --sandbox")
-	check(GameStateScript.resolve_save_path(PackedStringArray(["--fight", "eunju", "--new-game"])) == real and GameStateScript.resolve_save_path(PackedStringArray()) == real, "no sandbox arg: the real save path")
+	check(GameStateScript.resolve_save_path(PackedStringArray(["--new-game"])) == real and GameStateScript.resolve_save_path(PackedStringArray()) == real, "no sandbox arg: the real save path")
 	check(box.begins_with("user://sandbox/"), "the sandbox path is under user://sandbox/")
 
 	# Launch args.
@@ -5518,7 +5532,7 @@ func _test_items_pure() -> void:
 	var l := make_gs()
 	l.save_path = s.save_path
 	check(l.load_game() == OK and l.inventory == s.inventory and l.notes == ["note_2"] and l.destroyed_notes == ["note_1"] and l.dropped == s.dropped, "...and loads back the same: containers, nested 필통, notes, destroyed notes, dropped items")
-	check(GameStateScript.SAVE_VERSION == 4, "the save version is 4 (5b added the shop stock, 6a the party checkpoint)")
+	check(GameStateScript.SAVE_VERSION == 5, "the save version is 5 (5b added the shop stock, 6a the party checkpoint, 7a the slots)")
 	var old := {"game": "noraebang-night", "save_version": 1, "state_version": "0.4", "state": {"hearts_halves": 7, "ddeok": 4, "notes": ["note_1", "note_2"], "progress": "sat_roam"}}
 	_write(s.save_path, JSON.stringify(old))
 	var m := make_gs()
@@ -6034,7 +6048,7 @@ func _test_shop() -> void:
 		stock_ok = stock_ok and Store.price(SHOP, e[0]) == e[1] and Store.starting_stock(SHOP).get(e[0]) == e[2] and Items.exists(e[0])
 	check(stock_ok, "stock: 필통 3x1, 공책 1x1, 반창고 1x3, 빨간약 2x2, all real item ids")
 	check(Store.shop_ids().has(SHOP) and gs.shop_stock.has(SHOP) and same(gs.shop_stock[SHOP], Store.starting_stock(SHOP)), "a new game starts with the full stock")
-	check(GameStateScript.SAVE_VERSION == 4, "save version 4")
+	check(GameStateScript.SAVE_VERSION == 5, "save version 5")
 
 	# buy: not_enough, no_bag.
 	var r: Dictionary = Store.buy(SHOP, "pencil_case")
@@ -6073,7 +6087,7 @@ func _test_shop() -> void:
 	check(gs.load_game() == OK and gs.ddeok == 1 and Store.stock_left(SHOP, "bandage") == 0 and Store.stock_left(SHOP, "pencil_case") == 0 and Store.stock_left(SHOP, "red_medicine") == 1, "DDEOK and stock come back from the save")
 	check(gs.load_game() == OK and Store.stock_left(SHOP, "bandage") == 0 and Store.stock_left(SHOP, "red_medicine") == 1, "loading again never restocks")
 	var saved: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(gs.save_path))
-	check(int(saved["save_version"]) == 4 and int(saved["state"]["shop_stock"][SHOP]["red_medicine"]) == 1, "the save file holds the stock (version 4)")
+	check(int(saved["save_version"]) == 5 and int(saved["state"]["shop_stock"][SHOP]["red_medicine"]) == 1, "the save file holds the stock (version 5)")
 
 	# The death reset restores the starting stock with everything else.
 	gs.death_reset()
@@ -6514,7 +6528,7 @@ func _test_party_state() -> void:
 	h.death_reset()
 	check(h.progress == "scene_01" and h.ddeok == 0 and h.party_snapshot.is_empty(), "a death outside the party is still the reset to Scene 01")
 	h.free()
-	check(GameStateScript.SAVE_VERSION == 4, "save version 4")
+	check(GameStateScript.SAVE_VERSION == 5, "save version 5")
 	_clean_saves()
 	DirAccess.make_dir_recursive_absolute(SAVE_DIR)
 	var old := make_gs()
@@ -7039,19 +7053,23 @@ func _test_chain_6b() -> void:
 	card_save.save_path = gs.save_path
 	check(card_save.load_game() == OK and card_save.progress == "boss1_done", "boss1_done stays saved on the end card")
 	card_save.free()
-	# Enter on the end card starts a new game and stops the song.
+	# Enter on the end card returns to the title and stops the song; the save keeps boss1_done.
 	await _press("confirm")
-	check(await _until(func(): return not world.boss1_end_shown and world.room_id == "classroom_1_3"), "Enter on the end card starts a new game in 1학년 3반")
+	check(await _until(func(): return _on_title()), "Enter on the end card returns to the title")
 	check(world.fight == null and not clock.is_playing(), "the fight is gone and the song stopped")
-	check(gs.progress == "scene_01" and not gs.has_bag() and gs.hearts_halves == gs.hearts_max_halves and gs.party_snapshot.is_empty() and not world.end_card_shown and world.player.visible, "everything reset to Scene 01")
-	check(world.director.phase in ["a", "a2", "a3"], "Scene 01 begins")
+	var kept := make_gs()
+	kept.save_path = gs.save_path
+	check(kept.load_game() == OK and kept.progress == "boss1_done" and kept.inventory["bag"] == "pencil_case", "the save keeps boss1_done")
+	kept.free()
+	await _leave_scene()
 	await _stop_world(world)
 	# Resume at boss1_done: the end card; Enter starts a new game.
 	_write_progress_save("boss1_done", "party")
 	world = await _start_world(true, true)
 	check(world.boss1_end_shown and world.end_card_shown and world._end_label.visible and world.fight == null and world.player.movement_locked, "resume boss1_done: the end card")
 	await _press("confirm")
-	check(await _until(func(): return gs.progress == "scene_01" and not world.boss1_end_shown), "...Enter starts a new game")
+	check(await _until(func(): return _on_title()) and gs.progress == "boss1_done", "...Enter returns to the title")
+	await _leave_scene()
 	await _stop_world(world)
 	# Dev args: --skip-to boss1_fight starts the fight from the chain (not via --fight); boss1_done the end card.
 	check(_parse_args(["--skip-to", "boss1_fight"])["skip_to"] == "boss1_fight" and _parse_args(["--skip-to", "boss1_done"])["skip_to"] == "boss1_done", "--skip-to boss1_fight and boss1_done are launch arguments")
@@ -7115,3 +7133,303 @@ func _test_reward_real_flow() -> void:
 	await _ikey(KEY_TAB)
 	await _stop_world(world)
 	gs.new_game()
+
+
+# ── Build 7a: the title screen and the save slots ──────────────────────
+
+const TITLE_SCENE := "res://scenes/title.tscn"
+const SLOT_DIR := "user://test_saves/slots"
+
+
+func _on_title() -> bool:
+	return current_scene != null and current_scene.scene_file_path == TITLE_SCENE and current_scene.is_node_ready()
+
+
+func _on_map() -> bool:
+	return current_scene != null and current_scene.scene_file_path == "res://scenes/map_01.tscn" and current_scene.is_node_ready()
+
+
+## Frees the current scene (a title, or a world the title opened).
+func _leave_scene() -> void:
+	if current_scene == null:
+		return
+	if _on_map():
+		await _stop_world(current_scene)
+	else:
+		current_scene.queue_free()
+		await _frames(2)
+
+
+func _open_title() -> Node:
+	await _leave_scene()
+	change_scene_to_file(TITLE_SCENE)
+	await _until(func(): return _on_title())
+	await _frames(2)
+	return current_scene
+
+
+func _clean_slots() -> void:
+	for path in [SLOT_DIR, "user://test_saves/legacy"]:
+		var dir := DirAccess.open(path)
+		if dir:
+			for f in dir.get_files():
+				dir.remove(f)
+			DirAccess.remove_absolute(path)
+
+
+## Writes a save into slot n of the test folder.
+func _write_slot(n: int, progress: String, day: String, ddeok: int) -> void:
+	var gs := make_gs()
+	gs.saves_dir = SLOT_DIR
+	gs.set_active_slot(n)
+	gs.set_progress(progress)
+	gs.map_day = day
+	gs.ddeok = ddeok
+	gs.save_game()
+	gs.free()
+
+
+## Every file of a slot: name -> text.
+func _slot_files(n: int) -> Dictionary:
+	var out := {}
+	for suffix in ["", ".bak", ".tmp"]:
+		var path: String = GameStateScript.slot_path(n, SLOT_DIR) + suffix
+		if FileAccess.file_exists(path):
+			out[suffix] = _read(path)
+	return out
+
+
+func _row_texts(title: Node) -> Array:
+	return title.rows.map(func(r): return r["text"])
+
+
+func _row_disabled(title: Node) -> Array:
+	return title.rows.map(func(r): return r["disabled"])
+
+
+func _test_title() -> void:
+	var gs := _gs()
+	var old_dir: String = gs.saves_dir
+	var old_path: String = gs.save_path
+	var old_slot: int = gs.active_slot
+	await _leave_scene()
+	_clean_slots()
+	_test_slot_files()
+	_test_title_routing()
+	await _test_title_menu()
+	await _test_title_slots()
+	await _leave_scene()
+	_clean_slots()
+	DirAccess.remove_absolute(SAVE_DIR)  # empty by now
+	gs.saves_dir = old_dir
+	gs.save_path = old_path
+	gs.active_slot = old_slot
+	gs.new_game()
+
+
+func _test_slot_files() -> void:
+	print("Build 7a: slot files, migrations, sandbox args")
+	check(GameStateScript.slot_count() == 3 and _gs().save_slots == 3, "tuning.json: 3 save slots")
+	check(GameStateScript.slot_path(2) == "user://saves/slot_2.json", "slot paths are user://saves/slot_<n>.json")
+	var real := GameStateScript.slot_path(1)
+	for args in [["--skip-to", "party"], ["--fight", "eunju"], ["--hearts", "2"], ["--nunchi", "3"], ["--known", "pride"], ["--give", "bandage"], ["--heal-order", "highest_first"]]:
+		check(GameStateScript.resolve_save_path(PackedStringArray(args)) == GameStateScript.SANDBOX_PATH and GameStateScript.wants_sandbox(PackedStringArray(args)), "sandbox (save and settings): %s" % args[0])
+	for args in [["--new-game"], ["--seed", "4"], ["--no-labels"], ["--no-audio"], []]:
+		check(GameStateScript.resolve_save_path(PackedStringArray(args)) == real, "the real slot 1: %s" % str(args))
+	check(GameStateScript.resolve_save_path(PackedStringArray(["--slot", "3", "--new-game"])) == GameStateScript.slot_path(3), "--slot 3 picks slot 3")
+	check(GameStateScript.slot_arg(PackedStringArray(["--slot", "9"]), 3) == 1 and GameStateScript.slot_arg(PackedStringArray(["--slot"]), 3) == 1, "a bad --slot is slot 1")
+	check(GameStateScript.resolve_save_path(PackedStringArray(["--slot", "2", "--sandbox"])) == GameStateScript.SANDBOX_PATH, "the sandbox is not slotted")
+
+	# v4 -> v5.
+	DirAccess.make_dir_recursive_absolute(SLOT_DIR)
+	var gs := make_gs()
+	gs.saves_dir = SLOT_DIR
+	gs.set_active_slot(2)
+	var state: Dictionary = gs._current_state()
+	state["progress"] = "mon_roam"
+	state["map_day"] = "mon"
+	state["ddeok"] = 7
+	_write(gs.save_path, JSON.stringify({"game": "noraebang-night", "save_version": 4, "state_version": "0.4", "state": state}))
+	var info: Dictionary = gs.slot_summary(2)
+	check(info["used"] and info["loadable"] and info["day"] == "mon" and str(info["saved_at"]).left(4).is_valid_int(), "a v4 file is listed, with the file's time (%s)" % info["saved_at"])
+	check(gs.load_game() == OK and gs.progress == "mon_roam" and gs.ddeok == 7, "a v4 save loads (migration 4 -> 5)")
+	check(gs._migrate_4_to_5({"a": 1}) == {"a": 1}, "_migrate_4_to_5 exists")
+	check(gs.save_game() == OK, "(saving it again)")
+	var env: Dictionary = JSON.parse_string(_read(gs.save_path))
+	var stamp := str(env.get("saved_at", ""))
+	check(int(env["save_version"]) == 5 and int(env["slot"]) == 2 and stamp.length() == 19 and stamp[10] == "T", "v5 has saved_at (ISO local) and slot")
+	check(absi(Time.get_unix_time_from_datetime_string(stamp) - Time.get_unix_time_from_datetime_string(Time.get_datetime_string_from_system())) <= 60, "saved_at is the local time")
+	check(not gs.slot_summary(1)["used"], "an empty slot")
+	_write(GameStateScript.slot_path(3, SLOT_DIR), JSON.stringify({"game": "noraebang-night", "save_version": 99, "state": {}}))
+	check(gs.slot_summary(3)["used"] and not gs.slot_summary(3)["loadable"], "a newer version's save is used but not loadable")
+	gs.delete_slot(2)
+	check(not gs.slot_summary(2)["used"] and not gs.has_save(), "delete_slot removes the save and its backup")
+	gs.free()
+	_clean_slots()
+
+	# The pre-slot save moves to slot 1.
+	var legacy := "user://test_saves/legacy/noraebang_night_save.json"
+	DirAccess.make_dir_recursive_absolute(legacy.get_base_dir())
+	check(not GameStateScript.migrate_legacy_save(legacy, SLOT_DIR), "no old save: nothing moves")
+	_write(legacy, "main")
+	_write(legacy + ".bak", "backup")
+	var slot1 := GameStateScript.slot_path(1, SLOT_DIR)
+	check(GameStateScript.migrate_legacy_save(legacy, SLOT_DIR), "the old save moves")
+	check(_read(slot1) == "main" and _read(slot1 + ".bak") == "backup", "...with its .bak, to slot 1")
+	check(not FileAccess.file_exists(legacy) and not FileAccess.file_exists(legacy + ".bak"), "...moved, not copied")
+	_write(legacy, "newer")
+	check(not GameStateScript.migrate_legacy_save(legacy, SLOT_DIR) and _read(slot1) == "main" and _read(legacy) == "newer", "slot 1 taken: nothing moves")
+	DirAccess.remove_absolute(slot1)
+	check(not GameStateScript.migrate_legacy_save(legacy, SLOT_DIR) and FileAccess.file_exists(legacy), "slot 1 with only a backup is still taken")
+	_clean_slots()
+
+
+func _test_title_routing() -> void:
+	print("Build 7a: launch routing")
+	var script: GDScript = load("res://scripts/title.gd")
+	var none := PackedStringArray()
+	check(script.wants_title(none, none, "Windows"), "no args: the title")
+	for args in [["--new-game"], ["--slot", "2"], ["--sandbox"], ["--seed", "1"], ["--fight", "eunju"], ["--capture-map"], ["--no-labels"]]:
+		check(not script.wants_title(PackedStringArray(args), none, "Windows"), "dev arg %s: straight to the map" % args[0])
+	check(not script.wants_title(none, none, "headless") and not script.wants_title(none, PackedStringArray(["--headless"]), "Windows"), "--headless: straight to the map")
+	check(not script.wants_title(none, PackedStringArray(["-s", "x.gd"]), "Windows"), "-s: straight to the map")
+
+
+func _test_title_menu() -> void:
+	print("Build 7a: the title menu")
+	var gs := _gs()
+	# The scene itself, as launched (headless and -s here): it goes straight to the map.
+	gs.booted = false
+	gs.saves_dir = SLOT_DIR
+	gs.set_active_slot(1)
+	change_scene_to_file(TITLE_SCENE)
+	check(await _until(func(): return _on_map()), "a dev launch of the title scene goes to map_01")
+	check(gs.booted, "...and the launch is then over")
+	await _leave_scene()
+	_clean_slots()
+
+	var menu: Dictionary = JSON.parse_string(_read("res://data/ui/menu.json"))
+	check(menu["days"]["mon"] == load("res://scripts/world.gd").MONDAY_CARD and menu["days"]["party"] == load("res://scripts/world.gd").SATURDAY_CARD, "menu.json's days are the game's date cards")
+	var title: Node = await _open_title()
+	check(title.page == "main" and _row_texts(title) == [menu["start"], menu["continue"], menu["settings"], menu["quit"]], "menu order and strings from menu.json: %s" % str(_row_texts(title)))
+	check(_row_texts(title) == ["시작하기", "이어하기", "설정", "종료"], "시작하기 · 이어하기 · 설정 · 종료")
+	check(title.rows.all(func(r): return r["button"].text.ends_with(r["text"])), "the buttons show those strings")
+	check(_row_disabled(title) == [false, true, true, false], "no saves: 이어하기 and 설정 are disabled")
+	check(title.selected == 0, "시작하기 is selected")
+	await _ikey(KEY_S)
+	check(title.selected == 3, "S skips the disabled rows")
+	await _ikey(KEY_W)
+	check(title.selected == 0, "W goes back up")
+	await _ikey(KEY_UP)
+	check(title.selected == 3, "Up wraps")
+	await _ikey(KEY_DOWN)
+	check(title.selected == 0, "Down wraps")
+	await _click_at(title.rows[1]["button"].get_global_rect().get_center())
+	check(title.page == "main", "clicking the disabled 이어하기 does nothing")
+
+	await _ikey(KEY_ENTER)
+	check(title.page == "new" and _row_texts(title) == ["저장 1 · 비어 있음", "저장 2 · 비어 있음", "저장 3 · 비어 있음", "뒤로"], "Enter on 시작하기: three empty slots and 뒤로")
+	await _ikey(KEY_ESCAPE)
+	check(title.page == "main", "Esc returns to the main menu")
+	await _ikey(KEY_SPACE)
+	check(title.page == "new", "Space confirms too")
+	await _click_at(title.rows[3]["button"].get_global_rect().get_center())
+	check(title.page == "main", "a click on 뒤로 returns to the main menu")
+
+
+func _test_title_slots() -> void:
+	print("Build 7a: save slots from the title")
+	var gs := _gs()
+	gs.saves_dir = SLOT_DIR
+	_clean_slots()
+	DirAccess.make_dir_recursive_absolute(SLOT_DIR)
+	_write_slot(1, "mon_roam", "mon", 11)
+	_write_slot(3, "party", "party", 33)
+	var one := _slot_files(1)
+	var three := _slot_files(3)
+
+	var title: Node = await _open_title()
+	check(_row_disabled(title) == [false, false, true, false], "with a save, 이어하기 is enabled")
+	await _ikey(KEY_S)
+	await _ikey(KEY_ENTER)
+	check(title.page == "load" and _row_disabled(title) == [false, true, false, false], "이어하기: the empty slot is disabled")
+	var stamp: String = str(JSON.parse_string(one[""])["saved_at"]).replace("T", " ").left(16)
+	check(title.rows[0]["text"] == "저장 1 · 1979년 10월 29일 월요일 · " + stamp, "a used row: slot, day, save time (%s)" % title.rows[0]["text"])
+	check(title.rows[1]["text"] == "저장 2 · 비어 있음" and str(title.rows[2]["text"]).begins_with("저장 3 · 1979년 11월 3일 토요일 · "), "...and the others")
+	await _ikey(KEY_ESCAPE)
+
+	# 시작하기 on the empty slot 2: no confirm, a new game there.
+	check(title.page == "main" and title.selected == 0, "(back on the main menu, 시작하기 selected)")
+	await _ikey(KEY_ENTER)
+	await _ikey(KEY_S)
+	check(title.page == "new" and title.selected == 1, "(slot 2 selected)")
+	await _ikey(KEY_ENTER)
+	check(await _until(func(): return _on_map()), "an empty slot starts at once, with no confirm")
+	var world: Node = current_scene
+	check(gs.active_slot == 2 and gs.save_path == GameStateScript.slot_path(2, SLOT_DIR), "the world uses slot 2")
+	check(await _until(func(): return FileAccess.file_exists(gs.save_path)), "...and saves into it")
+	check(gs.progress == "scene_01" and gs.ddeok == 0, "a new game at scene_01, nothing from the other slots")
+	# Autosaves, a death reset and a fight start all stay in slot 2.
+	world.director.cancel()
+	gs.add_ddeok(2)
+	world.autosave()
+	world.restart_after_death()
+	await _frames(3)
+	world.director.cancel()
+	gs.begin_fight("eunju")
+	world.autosave()
+	check(not _slot_files(2).is_empty() and _slot_files(1) == one and _slot_files(3) == three, "slots 1 and 3 are untouched")
+	await _leave_scene()
+	var two := _slot_files(2)
+
+	# A used slot asks first; 아니요 (the default) leaves it alone.
+	title = await _open_title()
+	await _ikey(KEY_ENTER)
+	await _ikey(KEY_ENTER)
+	check(title.page == "confirm" and title._prompt.visible and title._prompt.text == "저장된 게임이 지워집니다. 새로 시작할까요?", "a used slot asks before it is overwritten")
+	check(_row_texts(title) == ["예", "아니요"] and title.selected == 1, "[예] [아니요], 아니요 by default")
+	await _ikey(KEY_ENTER)
+	check(title.page == "new" and _slot_files(1) == one, "아니요 leaves the slot untouched")
+	await _ikey(KEY_ENTER)
+	await _ikey(KEY_ESCAPE)
+	check(title.page == "new" and _slot_files(1) == one, "Esc on the confirm is 아니요")
+	await _ikey(KEY_ENTER)
+	await _click_at(title.rows[1]["button"].get_global_rect().get_center())
+	check(title.page == "new" and _slot_files(1) == one, "a click on 아니요 too")
+	await _ikey(KEY_ENTER)
+	await _ikey(KEY_W)
+	check(title.page == "confirm" and title.selected == 0, "(예 selected)")
+	await _ikey(KEY_ENTER)
+	check(await _until(func(): return _on_map()), "예 starts the game")
+	check(gs.active_slot == 1 and await _until(func(): return FileAccess.file_exists(gs.save_path)), "...in slot 1")
+	var env: Dictionary = JSON.parse_string(_read(gs.save_path))
+	check(env["state"]["progress"] == "scene_01" and int(env["state"]["ddeok"]) == 0 and int(env["slot"]) == 1, "...at scene_01; the old game is gone")
+	check(not str(_slot_files(1).get(".bak", "")).contains("mon_roam"), "...also from the backup")
+	check(_slot_files(2) == two and _slot_files(3) == three, "slots 2 and 3 are untouched")
+	await _leave_scene()
+
+	# 이어하기 resumes each slot's own step.
+	_write_slot(1, "mon_roam", "mon", 11)
+	_write_slot(2, "sat_roam", "sat", 22)
+	for expected in [[1, "mon_roam", 11, "mon_roam"], [2, "sat_roam", 22, "f"], [3, "party", 33, "p_walk"]]:
+		title = await _open_title()
+		var others: Array = [1, 2, 3].filter(func(n): return n != expected[0])
+		var before: Array = others.map(func(n): return _slot_files(n))
+		await _ikey(KEY_S)
+		await _ikey(KEY_ENTER)
+		for i in expected[0] - 1:
+			await _ikey(KEY_S)
+		await _ikey(KEY_ENTER)
+		check(await _until(func(): return _on_map() and current_scene.director != null and current_scene.director.phase == expected[3]), "slot %d resumes at %s" % [expected[0], expected[1]])
+		check(gs.active_slot == expected[0] and gs.progress == expected[1] and gs.ddeok == expected[2], "...with that slot's state")
+		current_scene.autosave()
+		check(others.map(func(n): return _slot_files(n)) == before, "...and the other slots untouched")
+		await _leave_scene()
+
+	# A click picks a slot too.
+	title = await _open_title()
+	await _click_at(title.rows[1]["button"].get_global_rect().get_center())
+	check(title.page == "load", "a click on 이어하기")
+	await _click_at(title.rows[1]["button"].get_global_rect().get_center())
+	check(await _until(func(): return _on_map()) and gs.active_slot == 2, "a click on slot 2 loads it")
+	await _leave_scene()

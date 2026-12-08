@@ -18,7 +18,7 @@ signal state_reset
 signal inventory_changed
 
 const STATE_VERSION := "0.4"
-const SAVE_VERSION := 4
+const SAVE_VERSION := 5
 const GAME_ID := "noraebang-night"
 const OUTCOMES: Array[String] = ["revenge", "survival"]
 
@@ -31,10 +31,20 @@ const PARTY_KEYS: Array[String] = [
 ## Fields listed here survive death_reset(). Empty for now.
 const PERSISTS_THROUGH_DEATH: Array[String] = []
 
-const SAVE_PATH := "user://noraebang_night_save.json"
-## Throwaway saves: --sandbox, --fight-auto, any --capture* mode and any `-s` script run
-## (the test runner) use this and never read or write SAVE_PATH.
+## The save slots (Build 7a): SAVES_DIR/slot_<n>.json, each with its own .bak.
+const SAVES_DIR := "user://saves"
+const DEFAULT_SAVE_SLOTS := 3
+## The single save from before the slots; moved to slot 1 (migrate_legacy_save).
+const LEGACY_SAVE_PATH := "user://noraebang_night_save.json"
+## Throwaway saves: --sandbox, a dev arg that changes the game (SANDBOX_ARGS), any --capture* mode and
+## any `-s` script run (the test runner) use these and never read or write the real saves.
 const SANDBOX_PATH := "user://sandbox/noraebang_night_save.json"
+## Where the title's slots are in a sandbox run.
+const SANDBOX_SAVES_DIR := "user://sandbox/saves"
+const SANDBOX_ARGS: Array[String] = [
+	"--sandbox", "--fight-auto", "--check-song", "--mark-song",
+	"--skip-to", "--fight", "--hearts", "--nunchi", "--known", "--give", "--heal-order",
+]
 
 const TUNING_PATH := "res://data/config/tuning.json"
 const HAND_PATH := "res://data/secrets/act1_hand.json"
@@ -95,15 +105,28 @@ var settings_path: String = Settings.PATH
 ## "lowest_first" (bandage until none are left, then red medicine) or "highest_first".
 var quick_heal_order: String = Settings.DEFAULT_HEAL_ORDER
 
-## Where save_game()/load_game() read and write. Tests override this.
-var save_path: String = SAVE_PATH
+## Where save_game()/load_game() read and write. set_active_slot() sets it; tests override it.
+var save_path: String = SAVES_DIR + "/slot_1.json"
+var saves_dir: String = SAVES_DIR
+var save_slots: int = DEFAULT_SAVE_SLOTS
+## The slot in use (1..save_slots); 0 for the single sandbox save.
+var active_slot: int = 0
+## The launch is over (a title or a world has been up): launch args apply only before this.
+var booted := false
 
 
 func _ready() -> void:
-	save_path = resolve_save_path(OS.get_cmdline_user_args(), OS.get_cmdline_args())
-	settings_path = Settings.SANDBOX_PATH if wants_sandbox(OS.get_cmdline_user_args(), OS.get_cmdline_args()) else Settings.PATH
+	var user_args := OS.get_cmdline_user_args()
+	var sandbox := wants_sandbox(user_args, OS.get_cmdline_args())
+	settings_path = Settings.SANDBOX_PATH if sandbox else Settings.PATH
 	quick_heal_order = Settings.load_heal_order(settings_path)
 	load_data()
+	if sandbox:
+		saves_dir = SANDBOX_SAVES_DIR
+		save_path = SANDBOX_PATH
+	else:
+		migrate_legacy_save()
+		set_active_slot(slot_arg(user_args, save_slots))
 	new_game()
 
 
@@ -112,14 +135,93 @@ func _ready() -> void:
 ## True when these launch args ask for a throwaway save.
 static func wants_sandbox(user_args: PackedStringArray, engine_args: PackedStringArray = PackedStringArray()) -> bool:
 	for a in user_args:
-		if a == "--sandbox" or a == "--fight-auto" or a == "--check-song" or a == "--mark-song" or a.begins_with("--capture"):
+		if SANDBOX_ARGS.has(a) or a.begins_with("--capture"):
 			return true
 	return engine_args.has("-s") or engine_args.has("--script")
 
 
 ## The save file a launch with these args uses (see SANDBOX_PATH).
 static func resolve_save_path(user_args: PackedStringArray, engine_args: PackedStringArray = PackedStringArray()) -> String:
-	return SANDBOX_PATH if wants_sandbox(user_args, engine_args) else SAVE_PATH
+	return SANDBOX_PATH if wants_sandbox(user_args, engine_args) else slot_path(slot_arg(user_args, slot_count()))
+
+
+static func slot_path(n: int, dir: String = SAVES_DIR) -> String:
+	return dir.path_join("slot_%d.json" % n)
+
+
+## `save_slots` from tuning.json.
+static func slot_count() -> int:
+	var data = JSON.parse_string(FileAccess.get_file_as_string(TUNING_PATH))
+	var v = data.get("save_slots") if typeof(data) == TYPE_DICTIONARY else null
+	return int(v) if (typeof(v) == TYPE_FLOAT or typeof(v) == TYPE_INT) and int(v) >= 1 else DEFAULT_SAVE_SLOTS
+
+
+## --slot N (1..count): the slot of a non-sandbox dev launch; 1 without it.
+static func slot_arg(user_args: PackedStringArray, count: int) -> int:
+	var at := user_args.find("--slot")
+	if at == -1:
+		return 1
+	if at + 1 < user_args.size() and user_args[at + 1].is_valid_int() and int(user_args[at + 1]) >= 1 and int(user_args[at + 1]) <= count:
+		return int(user_args[at + 1])
+	push_warning("GameState: --slot needs a number from 1 to %d; using 1" % count)
+	return 1
+
+
+## Moves the pre-slot save (and its .bak) into slot 1, only if slot 1 has no file. True if it moved.
+static func migrate_legacy_save(legacy: String = LEGACY_SAVE_PATH, dir: String = SAVES_DIR) -> bool:
+	var target := slot_path(1, dir)
+	if FileAccess.file_exists(target) or FileAccess.file_exists(target + ".bak"):
+		return false
+	var moved := false
+	for suffix in ["", ".bak"]:
+		if not FileAccess.file_exists(legacy + suffix):
+			continue
+		DirAccess.make_dir_recursive_absolute(dir)
+		var err := DirAccess.rename_absolute(legacy + suffix, target + suffix)
+		if err != OK:
+			push_error("GameState: could not move %s to slot 1 (error %d)" % [legacy + suffix, err])
+		else:
+			moved = true
+	return moved
+
+
+# ── Slots ──────────────────────────────────────────────────────────────
+
+func set_active_slot(n: int) -> void:
+	active_slot = clampi(n, 1, save_slots)
+	save_path = slot_path(active_slot, saves_dir)
+
+
+func delete_slot(n: int) -> void:
+	var path := slot_path(n, saves_dir)
+	for suffix in ["", ".bak", ".tmp"]:
+		if FileAccess.file_exists(path + suffix):
+			DirAccess.remove_absolute(path + suffix)
+
+
+## What the title shows for slot n, without loading it: {"used": a file is there, "loadable": bool,
+## "day": map_day, "saved_at": ISO local time}. A save from before v5 has no saved_at: the file's
+## time stands in.
+func slot_summary(n: int) -> Dictionary:
+	var out := {"used": false, "loadable": false, "day": "", "saved_at": ""}
+	var path := slot_path(n, saves_dir)
+	for p in [path, path + ".bak"]:
+		if not FileAccess.file_exists(p):
+			continue
+		out["used"] = true
+		var env := _read_envelope(p)
+		if env.is_empty():
+			continue
+		if env["version"] > SAVE_VERSION:
+			return out
+		out["loadable"] = true
+		out["day"] = str(env["state"].get("map_day", DEFAULT_MAP_DAY))
+		out["saved_at"] = env["saved_at"]
+		if out["saved_at"] == "":
+			var bias: int = Time.get_time_zone_from_system()["bias"]
+			out["saved_at"] = Time.get_datetime_string_from_unix_time(FileAccess.get_modified_time(p) + bias * 60)
+		return out
+	return out
 
 
 # ── Data loading ───────────────────────────────────────────────────────
@@ -130,6 +232,7 @@ func load_data(tuning_path: String = TUNING_PATH, hand_path: String = HAND_PATH,
 	hand = DEFAULT_HAND.duplicate()
 	leaks = {}
 
+	save_slots = slot_count()
 	var tuning = _read_json(tuning_path)
 	if typeof(tuning) != TYPE_DICTIONARY:
 		push_error("GameState: could not read tuning from %s, using defaults" % tuning_path)
@@ -627,8 +730,9 @@ func _deep_copy(v: Variant) -> Variant:
 
 # ── Saving ─────────────────────────────────────────────────────────────
 
+## A save or its backup is there (load_game falls back to the .bak).
 func has_save() -> bool:
-	return FileAccess.file_exists(save_path)
+	return FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak")
 
 
 func save_game() -> Error:
@@ -636,6 +740,8 @@ func save_game() -> Error:
 		"game": GAME_ID,
 		"save_version": SAVE_VERSION,
 		"state_version": STATE_VERSION,
+		"saved_at": Time.get_datetime_string_from_system(),
+		"slot": active_slot,
 		"state": _current_state(),
 	}
 	var dir := save_path.get_base_dir()
@@ -674,30 +780,33 @@ func load_game() -> Error:
 	if candidates.is_empty():
 		return ERR_FILE_NOT_FOUND
 	for path in candidates:
-		var json := JSON.new()
-		if json.parse(FileAccess.get_file_as_string(path)) != OK:
+		var env := _read_envelope(path)
+		if env.is_empty():
 			continue
-		var parsed = json.data
-		if typeof(parsed) != TYPE_DICTIONARY:
-			continue
-		var version := 0
-		var state = parsed
-		if parsed.has("save_version"):
-			if parsed.get("game") != GAME_ID or typeof(parsed["save_version"]) != TYPE_FLOAT \
-					or typeof(parsed.get("state")) != TYPE_DICTIONARY:
-				continue
-			version = int(parsed["save_version"])
-			state = parsed["state"]
+		var version: int = env["version"]
+		var state: Dictionary = env["state"]
 		if version > SAVE_VERSION:
 			return ERR_UNAVAILABLE
-		if version < 0:
-			continue
 		while version < SAVE_VERSION:
 			state = _migrate(state, version)
 			version += 1
 		_apply_state(_normalize(state))
 		return OK
 	return ERR_FILE_CORRUPT
+
+
+## {"version": int, "state": Dictionary, "saved_at": String} from a save file, or {} if it is not one.
+func _read_envelope(path: String) -> Dictionary:
+	var json := JSON.new()
+	if json.parse(FileAccess.get_file_as_string(path)) != OK or typeof(json.data) != TYPE_DICTIONARY:
+		return {}
+	var parsed: Dictionary = json.data
+	if not parsed.has("save_version"):
+		return {"version": 0, "state": parsed, "saved_at": ""}
+	if parsed.get("game") != GAME_ID or typeof(parsed["save_version"]) != TYPE_FLOAT \
+			or typeof(parsed.get("state")) != TYPE_DICTIONARY or int(parsed["save_version"]) < 0:
+		return {}
+	return {"version": int(parsed["save_version"]), "state": parsed["state"], "saved_at": str(parsed.get("saved_at", ""))}
 
 
 func _migrate(state: Dictionary, from_version: int) -> Dictionary:
@@ -710,6 +819,8 @@ func _migrate(state: Dictionary, from_version: int) -> Dictionary:
 			return _migrate_2_to_3(state)
 		3:
 			return _migrate_3_to_4(state)
+		4:
+			return _migrate_4_to_5(state)
 	push_error("GameState: no migration from save version %d" % from_version)
 	return state
 
@@ -739,6 +850,12 @@ func _migrate_2_to_3(state: Dictionary) -> Dictionary:
 ## Version 4 added the party checkpoint: old saves have none (outside the party there is none).
 func _migrate_3_to_4(state: Dictionary) -> Dictionary:
 	state["party_snapshot"] = {}
+	return state
+
+
+## Version 5 added the save slots: saved_at and slot, beside the state in the file. The state is
+## unchanged; the next save writes both.
+func _migrate_4_to_5(state: Dictionary) -> Dictionary:
 	return state
 
 

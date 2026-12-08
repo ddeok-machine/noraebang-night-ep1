@@ -14,10 +14,11 @@
 #     godot --path . -- --capture-party
 #   The chain (Build 6b): Monday's 집 door -> the 11월 3일 title card -> the party (03-A to 03-F) ->
 #   the Boss 1 fight (progress boss1_fight) -> results -> a summary screen -> the end card
-#   (progress boss1_done; Enter there starts a new game).
+#   (progress boss1_done; Enter there returns to the title, scenes/title.tscn).
 #   Capture the chain's title card, the fight's first frame, the summary and the end card:
 #     godot --path . -- --capture-chain
-#   Launch options: --new-game ignores any save; --seed N forces the spot layout.
+#   Launch options: --new-game ignores any save; --seed N forces the spot layout; --slot N (default 1)
+#   picks the save slot. Any user arg skips the title.
 #   Capture the 골목길 with 현정, the TV and the news line:
 #     godot --path . -- --capture-alley
 #   Audition the song's label timing (sandboxed; the audio backend unless --no-audio):
@@ -29,8 +30,9 @@
 #   right|wrong|mixed|cross answers by itself (cross: a cross-out on every blank, then right).
 #   --no-audio plays no track (the silent clock). Audio is also off for --fight-auto, every
 #   --capture-* mode, script runs and a headless display.
-#   --fight-auto, every --capture-* mode, --check-song and --sandbox use a throwaway save under
-#   user://sandbox/ and never touch the real one.
+#   --sandbox, every --capture-* mode, --check-song, --mark-song, --skip-to, --fight, --fight-auto,
+#   --hearts, --nunchi, --known, --give and --heal-order use a throwaway save and settings under
+#   user://sandbox/ and never touch the real ones (GameState.wants_sandbox).
 #   Dev only: --nunchi N sets the 눈치 (0-cap); --known a,b makes the fight's boss know those
 #   card ids (loaded blanks and taunts).
 #   Capture the item screens (no-bag popup, note popup without a notebook, a 필통 inventory,
@@ -64,6 +66,7 @@ const TuningScript := preload("res://scripts/tuning.gd")
 const KeyPromptScript := preload("res://scripts/key_prompt.gd")
 const InteractableScript := preload("res://maps/interactable.gd")
 const FightScene := preload("res://scenes/fight.tscn")
+const TITLE_SCENE := "res://scenes/title.tscn"
 const SKIP_TARGETS: Array[String] = ["scene_01", "sat_roam", "scene_02", "mon_walk", "mon_roam", "mon", "party", "boss1_fight", "boss1_done"]
 const MONDAY_CARD := "1979년 10월 29일 월요일"
 const SATURDAY_CARD := "1979년 11월 3일 토요일"
@@ -72,7 +75,7 @@ const CAPTURE_FIGHT_BOSS := "eunju"
 const BOSS1 := "eunju"
 const SUMMARY_TITLE := "SUMMARY [placeholder]"
 const SUMMARY_HINT := "Press Enter [placeholder]"
-const BOSS1_END_CARD := "[placeholder] END OF BUILD — Boss 1 complete\n\nPress Enter: new game"
+const BOSS1_END_CARD := "[placeholder] END OF BUILD — Boss 1 complete\n\nPress Enter: title"
 const MONDAY_STEPS: Array[String] = ["scene_02", "mon_walk", "mon_roam"]
 const HOME_LINE := "(아직 집에 갈 수 없다.) [placeholder: home]"
 const SCENE_EXIT_LINE := "(지금은 나갈 수 없다.) [placeholder: scene]"
@@ -128,7 +131,7 @@ var home_exit: Dictionary = {}
 var labels_visible := true
 ## An end card, the summary or the final card is up (movement stays locked).
 var end_card_shown := false
-## The post-fight summary is up / the final card is up (Enter advances / starts a new game).
+## The post-fight summary is up / the final card is up (Enter advances / returns to the title).
 var summary_shown := false
 var boss1_end_shown := false
 ## The running fight (Build 4a), or null. A fight replaces the map: no player, no room.
@@ -187,7 +190,9 @@ func _ready() -> void:
 		push_error("World: could not read %s" % MAP2_DATA)
 	spawn_config = SpawnDealerScript.merge(SpawnDealerScript.load_config(), SpawnDealerScript.load_config(SPAWNS2_PATH))
 	item_ui.note_texts = spawn_config.get("notes", {})
-	var args := parse_launch_args(OS.get_cmdline_user_args())
+	# Launch args drive the first world only; one opened from the title later ignores them.
+	var args := parse_launch_args(PackedStringArray() if GameState.booted else OS.get_cmdline_user_args())
+	GameState.booted = true
 	_forced_seed = args["seed"]
 	var capturing: bool = args["capture_map"] or args["capture_hud"] or args["capture_dialogue"] or args["capture_alley"] or args["capture_rooms"] or args["capture_fight"] or args["capture_items"] or args["capture_shop"] or args["capture_party"] or args["capture_chain"]
 	labels_visible = not args["no_labels"]
@@ -407,7 +412,7 @@ func wants_sandbox_launch() -> bool:
 
 
 ## Dev only (--ddeok): starts with exactly `n` DDEOK. Refused outside a sandbox launch
-## (--sandbox, --fight-auto, any --capture*), so it never changes the real save.
+## (GameState.wants_sandbox), so it never changes the real save.
 func set_ddeok_dev(n: int, sandboxed: bool) -> void:
 	if not sandboxed:
 		push_warning("World: --ddeok only works with --sandbox (or a capture mode); ignoring it")
@@ -1168,7 +1173,7 @@ func _show_summary() -> void:
 	update_lock()
 
 
-## The final card of the slice. Enter on it starts a new game.
+## The final card of the slice. Enter on it returns to the title.
 func show_boss1_end() -> void:
 	summary_shown = false
 	boss1_end_shown = true
@@ -1181,48 +1186,24 @@ func show_boss1_end() -> void:
 	update_lock()
 
 
-## Enter on the summary shows the final card; Enter on the final card starts a new game.
+## Enter on the summary shows the final card; Enter on the final card returns to the title.
 func _advance_chain() -> void:
 	if summary_shown:
 		show_boss1_end()
 	elif boss1_end_shown:
-		start_new_game()
+		return_to_title()
 
 
-## A new game from the final card: the fight (and its song) is freed, everything resets, Scene 01 begins.
-func start_new_game() -> void:
+## Leaves the final card for the title; the save keeps boss1_done. The fight (and its song) is freed.
+func return_to_title() -> void:
+	boss1_end_shown = false
 	if fight != null:
 		remove_child(fight)
 		fight.queue_free()  # leaving the tree stops the song
 		fight = null
-	summary_shown = false
-	boss1_end_shown = false
-	end_card_shown = false
-	_end_bg.visible = false
-	_end_label.visible = false
-	_summary_label.visible = false
 	if director != null:
 		director.cancel()
-	GameState.new_game()
-	GameState.spawn_seed = _roll_seed()
-	deal_layout()
-	if hud != null:
-		hud.refresh()
-	item_ui.reset()
-	shop_ui.reset()
-	_game_over = false
-	_game_over_layer.visible = false
-	_close_text()
-	_build_map_nodes()
-	player.visible = true
-	_fade_rect.color.a = 0.0
-	_load_room(death_room, death_spawn)
-	update_lock()
-	room_changed.emit(death_room)
-	if begin_progress:
-		director.start_scene()
-	else:
-		autosave()
+	get_tree().change_scene_to_file(TITLE_SCENE)
 
 
 func _show_end_card() -> void:

@@ -10,5 +10,6 @@
   "fight_audio": true,
   "audio_offset": 0.0,
   "blank_pause_lead": 0.05,
-  "blank_word_default_len": 0.7
+  "blank_word_default_len": 0.7,
+  "save_slots": 3
 }
