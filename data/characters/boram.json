@@ -11,9 +11,17 @@
   },
   "walk": {
     "left": ["res://art/characters/boram/walk_left_1.png", "res://art/characters/boram/walk_left_2.png", "res://art/characters/boram/walk_left_3.png"],
-    "right": ["res://art/characters/boram/walk_right_1.png", "res://art/characters/boram/walk_right_2.png", "res://art/characters/boram/walk_right_3.png"]
+    "right": ["res://art/characters/boram/walk_right_1.png", "res://art/characters/boram/walk_right_2.png", "res://art/characters/boram/walk_right_3.png"],
+    "front": ["res://art/characters/boram/walk_front_1.png", "res://art/characters/boram/walk_front_2.png", "res://art/characters/boram/walk_front_3.png", "res://art/characters/boram/walk_front_4.png"],
+    "back": ["res://art/characters/boram/walk_back_1.png"]
   },
   "walk_order": [0, 1, 2, 1],
+  "walk_orders": {
+    "left": [0, 1, 2, 1],
+    "right": [0, 1, 2, 1],
+    "front": [0, 1, 2, 1],
+    "back": [0]
+  },
   "walk_fps": 8.0,
   "walk_bob_m": 0.03,
   "walk_bob_hz": 4.0

@@ -1388,6 +1388,10 @@ const ROOM_SHOTS := [
 	["classroom_1_3", "", "boram_right", "right"],
 	["classroom_1_3", "", "boram_walk_right", "walk_right"],
 	["classroom_1_3", "", "boram_walk_left", "walk_left"],
+	# A lane step at a slowed lane speed: front walks (two moments), back stays the still and hops.
+	["classroom_1_3", "", "boram_walk_front_a", "step_front", 6],
+	["classroom_1_3", "", "boram_walk_front_b", "step_front", 22],
+	["classroom_1_3", "", "boram_walk_back", "step_back", 14],
 	["living_room", "", "living_room"],
 	# Last: the shopkeeper's greeting stays on screen into whatever is shot next.
 	["stationery", "", "stationery"],
@@ -1408,10 +1412,15 @@ func _run_capture_rooms() -> void:
 		if shot.size() > 3 and shot[3].begins_with("walk_"):
 			held = "move_" + shot[3].trim_prefix("walk_")
 			Input.action_press(held)
+		elif shot.size() > 3 and shot[3].begins_with("step_"):
+			var down: bool = shot[3] == "step_front"
+			player.lane_speed = 1.0
+			player.place(player.position.x, 1 if down else 0)
+			player.step_lane(-1 if down else 1)
 		elif shot.size() > 3:
 			player.set_facing(shot[3])
 		room.update_camera()
-		for i in 8:
+		for i in (int(shot[4]) if shot.size() > 4 else 8):
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		var img := get_viewport().get_texture().get_image()
@@ -1421,6 +1430,11 @@ func _run_capture_rooms() -> void:
 		img.resize(480, 270)
 		var lum := _mean_luminance(img)
 		print("%s  %s  luminance %.4f  keycap %s" % [shot[2], path, lum, str(key_prompt.visible)])
+		if shot.size() > 3 and shot[3].begins_with("step_"):
+			var seen: String = player.get_node("Sprite").texture.resource_path.get_file()
+			print("  lane step: %s" % seen)
+			ok = ok and seen.begins_with("walk_front" if shot[3] == "step_front" else "boram_back")
+			player.lane_speed = 8.0
 		if held != "":
 			var shown: String = player.get_node("Sprite").texture.resource_path.get_file()
 			print("  walking: %s" % shown)

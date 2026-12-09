@@ -716,7 +716,9 @@ func _test_player_sprite() -> void:
 		await _press(pair[0])
 		# process_frame fires before the nodes run: one more, so she has seen the release.
 		await process_frame
-		check(p.facing == pair[1] and sprite.texture == textures[pair[1]], "%s turns her %s" % pair)
+		# Front has walk frames: during the glide it shows its first one instead of the still.
+		var turned: bool = sprite.texture == textures[pair[1]] or (pair[1] == "front" and sprite.texture.resource_path.get_file() == "walk_front_1.png")
+		check(p.facing == pair[1] and turned, "%s turns her %s" % pair)
 		await _until(func(): return is_equal_approx(p.position.z, p.lane_z(p.lane)))
 		await _frames(2)
 		check(p.facing == pair[1] and is_equal_approx(sprite.position.y, rest), "idle: still facing %s, no bob" % pair[1])
@@ -845,18 +847,116 @@ func _test_player_walk() -> void:
 	_key("move_right", false)
 	check(p.lane == 1 and kept, "a lane step while walking keeps the walk frames")
 
-	# Front and back: the stills, hopping during the lane step.
+	# Front walks with real frames during a lane step (frames carry the motion, no hop); back keeps the
+	# still and the hop. A slowed lane speed makes the glide long enough to watch.
+	for view in ["front", "back"]:
+		for path in data["walk"][view]:
+			var tex := load(path) as Texture2D
+			check(tex != null and tex.get_size() == Vector2(384, 640), "%s loads, 384x640" % path.get_file())
+			check(tex != null and tex.get_image().has_mipmaps() and not tex.get_image().is_compressed(), "%s: mipmaps, not recompressed" % path.get_file())
+			sprite.texture = tex
+			var fext := _sprite_extent(sprite)
+			check(absf(fext[0]) <= 0.01 and absf(fext[1] - 1.2) <= 0.01, "%s: feet at %.4f, height %.4f" % [path.get_file(), fext[0], fext[1]])
+	check(data["walk"]["front"].size() == 4 and data["walk"]["back"].size() == 1, "four front frames, one back frame")
+	check(data["walk_orders"]["front"] == [0.0, 1.0, 2.0, 1.0] and data["walk_orders"]["back"] == [0.0] and data["walk_orders"]["left"] == [0.0, 1.0, 2.0, 1.0], "walk_orders: sides and front 0,1,2,1; back 0")
+
+	var normal_speed: float = p.lane_speed
+	p.lane_speed = 1.0
+	p.place(0.0, 2)
+	await _frames(2)
+	var front_frames: Array = data["walk"]["front"]
+	var seen_front: Array = []
+	var f_low := 0.0
+	var f_high := 0.0
+	var z_start: float = p.position.z
+	_key("move_down", true)
+	await process_frame
+	_key("move_down", false)
+	var started := Time.get_ticks_msec()
+	while seen_front.size() < 8 and Time.get_ticks_msec() - started < 3000:
+		await process_frame
+		var shown: String = sprite.texture.resource_path
+		if p.position.z != z_start and (seen_front.is_empty() or seen_front[-1] != shown):
+			seen_front.append(shown)
+		f_low = minf(f_low, sprite.position.y - rest)
+		f_high = maxf(f_high, sprite.position.y - rest)
+	var expected_front: Array = [0, 1, 2, 1, 0, 1, 2, 1].map(func(i): return front_frames[i])
+	check(p.facing == "front" and seen_front == expected_front, "front walk: frames 1,2,3,2,1,2,3,2 in order (%s)" % str(seen_front.map(func(x): return x.get_file())))
+	check(is_zero_approx(f_low) and is_zero_approx(f_high), "front: no bob while the frames play")
+	check(sprite.pixel_size == pixel_size, "front: same pixel_size on a walk frame")
+	var fx := _sprite_extent(sprite)
+	check(absf(fx[0]) <= 0.01 and absf(fx[1] - 1.2) <= 0.01, "front walking: feet at y = 0, 1.2 m")
+	p.lane_speed = normal_speed
+	await _until(func(): return is_equal_approx(p.position.z, p.lane_z(p.lane)))
+	await _frames(3)
+	check(sprite.texture.resource_path == data["views"]["front"] and is_equal_approx(sprite.position.y, rest), "front: arriving returns to boram_front, at rest")
+
+	# Back: the still, hopping.
 	p.place(0.0, 0)
 	await _frames(2)
-	for pair in [["move_up", "back"], ["move_down", "front"]]:
-		_key(pair[0], true)
-		var bob: Array = await _bob_range(sprite, rest, 120)
-		check(sprite.texture.resource_path == data["views"][pair[1]], "%s: the still while stepping" % pair[1])
-		_key(pair[0], false)
-		check(bob[1] > 0.0 and bob[0] >= -0.0001 and bob[1] <= float(data["walk_bob_m"]) + 0.0001, "%s: bobs within walk_bob_m (%.4f to %.4f)" % [pair[1], bob[0], bob[1]])
-		await _until(func(): return is_equal_approx(p.position.z, p.lane_z(p.lane)))
-		await _frames(2)
-		check(is_equal_approx(sprite.position.y, rest), "%s: back to rest on arrival" % pair[1])
+	_key("move_up", true)
+	var back_bob: Array = await _bob_range(sprite, rest, 120)
+	check(sprite.texture.resource_path == data["views"]["back"], "back: the still while stepping (no frame change)")
+	_key("move_up", false)
+	check(back_bob[1] > 0.0 and back_bob[0] >= -0.0001 and back_bob[1] <= float(data["walk_bob_m"]) + 0.0001, "back: hops within walk_bob_m (%.4f to %.4f)" % [back_bob[0], back_bob[1]])
+	await _until(func(): return is_equal_approx(p.position.z, p.lane_z(p.lane)))
+	await _frames(2)
+	check(is_equal_approx(sprite.position.y, rest), "back: back to rest on arrival")
+
+	# Facing switches while walking leave no stale frame or size.
+	p.lane_speed = 1.0
+	p.place(world.room.bounds_left, 1)
+	await _frames(2)
+	_key("move_right", true)
+	await _frames(4)
+	check(p.facing == "right" and sprite.texture.resource_path in data["walk"]["right"], "(walking right)")
+	_key("move_right", false)
+	await _frames(2)
+	p.step_lane(-1)
+	await _frames(3)
+	check(p.facing == "front" and sprite.texture.resource_path in front_frames, "side -> front while gliding: a front frame, not a side one")
+	p.step_lane(1)
+	await _frames(3)
+	check(p.facing == "back" and sprite.texture.resource_path == data["views"]["back"], "front -> back: the back still")
+	var sx := _sprite_extent(sprite)
+	check(sprite.pixel_size == pixel_size and absf(sx[0]) <= 0.01 and absf(sx[1] - 1.2) <= 0.01, "...with the same scale and baseline")
+	p.lane_speed = normal_speed
+	await _until(func(): return is_equal_approx(p.position.z, p.lane_z(p.lane)))
+
+	# A front order of 0,1,2,3 in a copy of the JSON plays all four; a one-frame order does not animate.
+	var copy: Dictionary = data.duplicate(true)
+	copy["walk_orders"]["front"] = [0, 1, 2, 3]
+	var copy_path := "user://test_boram_4frames.json"
+	_write(copy_path, JSON.stringify(copy))
+	var p2: Node3D = PlayerScene.instantiate()
+	p2.character_path = copy_path
+	root.add_child(p2)
+	await _frames(2)
+	var s2 := p2.get_node("Sprite") as Sprite3D
+	p2.configure_room(world.room)
+	p2.lane_speed = 1.0
+	p2.place(0.0, 2)
+	var z2: float = p2.position.z
+	p2.step_lane(-1)
+	var seen4: Array = []
+	started = Time.get_ticks_msec()
+	while seen4.size() < 5 and Time.get_ticks_msec() - started < 3000:
+		await process_frame
+		var sh: String = s2.texture.resource_path
+		if p2.position.z != z2 and (seen4.is_empty() or seen4[-1] != sh):
+			seen4.append(sh)
+	check(seen4 == [0, 1, 2, 3, 0].map(func(i): return front_frames[i]), "front order [0,1,2,3] from the JSON plays all four (%s)" % str(seen4.map(func(x): return x.get_file())))
+	p2.queue_free()
+	var copy2: Dictionary = data.duplicate(true)
+	copy2.erase("walk_orders")
+	_write(copy_path, JSON.stringify(copy2))
+	var p3: Node3D = PlayerScene.instantiate()
+	p3.character_path = copy_path
+	root.add_child(p3)
+	await _frames(2)
+	check(p3._walk_orders.get("left") == [0.0, 1.0, 2.0, 1.0] and p3._walk_orders.get("front") == [0.0, 1.0, 2.0, 1.0] and not p3._walk_frames.has("back"), "without walk_orders the global walk_order applies to every facing (back's single frame still never animates)")
+	p3.queue_free()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(copy_path))
 	await _stop_world(world)
 	_clean_world_saves()
 

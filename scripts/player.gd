@@ -30,7 +30,8 @@ var _facing := "front"
 var _views := {}
 ## view -> Array of textures; only the views that have walk frames.
 var _walk_frames := {}
-var _walk_order: Array = []
+## view -> the frame indices of its cycle, for the views in _walk_frames.
+var _walk_orders := {}
 var _walk_fps := 0.0
 var _walk_time := 0.0
 ## The view whose walk cycle is running ("" = none).
@@ -73,9 +74,22 @@ func _build_sprite() -> void:
 	for view in data["views"]:
 		_views[view] = load(data["views"][view])
 	var walk_data: Dictionary = data.get("walk", {})
+	var global_order: Array = data.get("walk_order", [])
+	var orders: Dictionary = data.get("walk_orders", {})
 	for view in walk_data:
-		_walk_frames[view] = walk_data[view].map(func(path): return load(path))
-	_walk_order = data.get("walk_order", [])
+		var frames: Array = walk_data[view].map(func(path): return load(path))
+		var order: Array = orders.get(view, global_order)
+		# A view whose order shows fewer than 2 distinct frames is not a walk: still plus hop.
+		var distinct := {}
+		var valid := true
+		for i in order:
+			distinct[int(i)] = true
+			valid = valid and int(i) >= 0 and int(i) < frames.size()
+		if not valid:
+			push_error("Player: walk order of '%s' points outside its frames" % view)
+		elif distinct.size() >= 2:
+			_walk_frames[view] = frames
+			_walk_orders[view] = order
 	_walk_fps = data.get("walk_fps", 0.0)
 	_bob_m = data["walk_bob_m"]
 	_bob_hz = data["walk_bob_hz"]
@@ -101,7 +115,7 @@ func set_facing(view: String) -> void:
 ## Loops the walk frames of the facing view, from the first one each time a walk starts;
 ## otherwise shows the standing still.
 func _animate_walk(moving: bool, delta: float) -> void:
-	if not moving or not _walk_frames.has(_facing) or _walk_order.is_empty():
+	if not moving or not _walk_frames.has(_facing):
 		_walking = ""
 		if _views.has(_facing):
 			_sprite.texture = _views[_facing]
@@ -109,8 +123,9 @@ func _animate_walk(moving: bool, delta: float) -> void:
 	if _walking != _facing:
 		_walking = _facing
 		_walk_time = 0.0
-	var step := int(_walk_time * _walk_fps) % _walk_order.size()
-	_sprite.texture = _walk_frames[_facing][int(_walk_order[step])]
+	var order: Array = _walk_orders[_facing]
+	var step := int(_walk_time * _walk_fps) % order.size()
+	_sprite.texture = _walk_frames[_facing][int(order[step])]
 	_walk_time += delta
 
 
@@ -167,7 +182,7 @@ func _process(delta: float) -> void:
 	position.z = move_toward(position.z, lane_z(lane), lane_speed * delta)
 	var moved_x := not movement_locked and position.x != before.x
 	var moved_z := not movement_locked and position.z != before.z
-	_animate_walk(moved_x, delta)
+	_animate_walk(moved_x or moved_z, delta)
 	# Walk frames carry their own motion; the views without them hop.
 	_bob((moved_x or moved_z) and not _walk_frames.has(_facing), delta)
 	_update_interactable()
