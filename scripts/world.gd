@@ -797,10 +797,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if Engine.get_process_frames() != _chain_frame:
 			_advance_chain()
 		return
-	if event is InputEventKey and event.pressed and not event.echo and fight == null and player != null \
-			and (event.keycode == KEY_TAB or event.keycode == KEY_E):
+	if fight == null and player != null and not event.is_echo() \
+			and (event.is_action_pressed("inventory") or event.is_action_pressed("quick_heal")):
 		if not player.movement_locked and not item_ui.is_open and not shop_ui.is_open:
-			if event.keycode == KEY_TAB:
+			if event.is_action_pressed("inventory"):
 				item_ui.open_inventory()
 			else:
 				ItemUI.do_quick_heal(self)

@@ -184,7 +184,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_step(1)
 	elif event.is_action_pressed("confirm"):
 		activate(selected)
-	elif event.is_action_pressed("ui_cancel"):
+	elif event.is_action_pressed("cancel"):
 		_back()
 
 

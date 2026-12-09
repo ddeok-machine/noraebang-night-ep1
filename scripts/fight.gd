@@ -49,8 +49,6 @@ const SUN_ENERGY := 0.9
 const AMBIENT_ENERGY := 0.6
 const AMBIENT_COLOR := Color(0.75, 0.72, 0.7)
 const FRANTIC_COLOR := Color(1.0, 0.2, 0.15)
-const CROSS_KEY := KEY_X
-const QUICK_HEAL_KEY := KEY_E
 const HINT_CROSS := "X or click the eyes: cross out a wrong option, costs 1 nunchi [placeholder]"
 const HINT_NO_NUNCHI := "No nunchi left to cross out [placeholder]"
 const SCREAM_LABEL_TIME := 1.0
@@ -297,7 +295,7 @@ func results_time() -> float:
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_echo():
 		return
-	if event is InputEventKey and event.pressed and event.keycode == QUICK_HEAL_KEY and not check_mode:
+	if event.is_action_pressed("quick_heal") and not check_mode:
 		# E: use a health item from any bag, in a blank's freeze too (the countdown keeps running).
 		if state == State.PLAYING or state == State.FREEZE or state == State.BEAT:
 			ItemUI.do_quick_heal(self)
@@ -314,7 +312,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_select(selected + 1)
 			elif event.is_action_pressed("confirm"):
 				pick(selected)
-			elif event is InputEventKey and event.pressed and event.keycode == CROSS_KEY:
+			elif event.is_action_pressed("cross_out"):
 				cross_out()
 			elif clicked and _on_nunchi_eyes(event.position):
 				cross_out()

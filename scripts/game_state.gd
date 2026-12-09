@@ -126,6 +126,8 @@ var booted := false
 
 
 func _ready() -> void:
+	# A pad is read only while the game window has focus.
+	Input.ignore_joypad_on_unfocused_application = true
 	var user_args := OS.get_cmdline_user_args()
 	var sandbox := wants_sandbox(user_args, OS.get_cmdline_args())
 	settings_path = Settings.SANDBOX_PATH if sandbox else Settings.PATH

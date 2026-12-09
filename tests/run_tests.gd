@@ -104,6 +104,7 @@ func _initialize() -> void:
 	await _test_shop()
 	await _test_party()
 	await _test_title()
+	await _test_gamepad()
 	await _test_wallet()
 	check(_real_wallet() == real_wallet_before, "the real wallet was never touched by the run")
 	_clean_wallet()
@@ -7215,6 +7216,294 @@ func _row_texts(title: Node) -> Array:
 
 func _row_disabled(title: Node) -> Array:
 	return title.rows.map(func(r): return r["disabled"])
+
+
+# ── Gamepad ────────────────────────────────────────────────────────────
+
+## A pad button press and release through Input.parse_input_event.
+func _pad_button(index: int) -> void:
+	var e := InputEventJoypadButton.new()
+	e.device = 0
+	e.button_index = index
+	e.pressed = true
+	Input.parse_input_event(e)
+	await _frames(2)
+	var r := InputEventJoypadButton.new()
+	r.device = 0
+	r.button_index = index
+	r.pressed = false
+	Input.parse_input_event(r)
+	await _frames(1)
+
+
+func _pad_axis_set(axis: int, value: float) -> void:
+	var e := InputEventJoypadMotion.new()
+	e.device = 0
+	e.axis = axis
+	e.axis_value = value
+	Input.parse_input_event(e)
+
+
+## A stick pushed to `value` for `frames`, then let go.
+func _pad_stick(axis: int, value: float, frames := 2) -> void:
+	_pad_axis_set(axis, value)
+	await _frames(frames)
+	_pad_axis_set(axis, 0.0)
+	await _frames(2)
+
+
+func _test_gamepad() -> void:
+	print("Gamepad")
+	var gs := _gs()
+	check(Input.ignore_joypad_on_unfocused_application, "the pad is ignored while the window is unfocused")
+	var seen := {}
+	for a in ["move_left", "move_right", "move_up", "move_down", "confirm", "cancel", "inventory", "quick_heal", "cross_out", "ui_up", "ui_down"]:
+		var kinds := {"key": false, "button": false, "motion": false}
+		for ev in InputMap.action_get_events(a):
+			if ev is InputEventKey:
+				kinds["key"] = true
+			elif ev is InputEventJoypadButton:
+				kinds["button"] = true
+			elif ev is InputEventJoypadMotion:
+				kinds["motion"] = true
+		seen[a] = kinds
+	check(seen["cancel"]["key"] and seen["inventory"]["key"] and seen["quick_heal"]["key"] and seen["cross_out"]["key"] and seen["confirm"]["key"], "every action keeps a keyboard binding")
+	check(seen["move_left"]["motion"] and seen["move_right"]["motion"] and seen["move_up"]["motion"] and seen["move_down"]["motion"], "the four moves have the left stick")
+	check(seen["move_left"]["button"] and seen["confirm"]["button"] and seen["cancel"]["button"] and seen["inventory"]["button"] and seen["quick_heal"]["button"] and seen["cross_out"]["button"], "buttons for the d-pad moves, confirm, cancel, inventory, quick heal, cross out")
+	check(is_equal_approx(InputMap.action_get_deadzone("move_left"), 0.25) and is_equal_approx(InputMap.action_get_deadzone("move_right"), 0.25), "move_left/right deadzone 0.25")
+	check(is_equal_approx(InputMap.action_get_deadzone("move_up"), 0.5) and is_equal_approx(InputMap.action_get_deadzone("move_down"), 0.5), "move_up/down deadzone 0.5")
+
+	# The map: stick and d-pad.
+	var world: Node = await _start_world()
+	gs.new_game()
+	var p: Node3D = world.player
+	p.place(0.0, 0)
+	await _frames(2)
+	var x0: float = p.position.x
+	await _pad_stick(JOY_AXIS_LEFT_X, 1.0, 6)
+	check(p.position.x > x0, "the left stick right walks 보람 right like D")
+	var x1: float = p.position.x
+	await _pad_stick(JOY_AXIS_LEFT_X, -1.0, 6)
+	check(p.position.x < x1, "the left stick left walks 보람 left like A")
+	await _pad_stick(JOY_AXIS_LEFT_Y, -0.3, 4)
+	await _pad_stick(JOY_AXIS_LEFT_Y, 0.3, 4)
+	check(p.lane == 0, "a light tilt (0.3) up or down does not step a lane")
+	await _pad_stick(JOY_AXIS_LEFT_Y, -1.0)
+	check(p.lane == 1, "a firm push up steps one lane deeper")
+	await _pad_stick(JOY_AXIS_LEFT_Y, 1.0)
+	check(p.lane == 0, "a firm push down steps one lane nearer")
+	await _pad_button(JOY_BUTTON_DPAD_UP)
+	check(p.lane == 1, "d-pad up steps a lane deeper")
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	check(p.lane == 0, "d-pad down steps a lane nearer")
+	var x2: float = p.position.x
+	_pad_axis_set(JOY_AXIS_LEFT_X, 0.0)
+	var held := InputEventJoypadButton.new()
+	held.device = 0
+	held.button_index = JOY_BUTTON_DPAD_RIGHT
+	held.pressed = true
+	Input.parse_input_event(held)
+	await _frames(6)
+	held.pressed = false
+	Input.parse_input_event(held)
+	await _frames(2)
+	check(p.position.x > x2, "d-pad right walks right")
+
+	# Cross: a spot, the popup (d-pad and stick), a door.
+	var cfg: Dictionary = DealerScript.load_config()
+	var bandage := {"kind": "health", "item": "bandage", "name": "반창고", "heal": 1}
+	gs.damage(4)
+	var ui: ItemUI = world.item_ui
+	world.layout = {"cabinet": bandage, "lectern": bandage}
+	var room_id: String = cfg["spots"]["cabinet"]["room"]
+	world._load_room(room_id, "")
+	var node := _spot_node(world.room, "cabinet")
+	p.place(node.position.x, 0)
+	var waited := 0
+	while p.current_interactable != node and waited < 60:
+		await _frames(1)
+		waited += 1
+	await _frames(2)
+	await _pad_button(JOY_BUTTON_A)
+	check(ui.popup_open and ui.popup_selected == 0 and not ui.popup_choices.is_empty(), "Cross searches a spot: the no-bag popup opens")
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	check(ui.popup_selected == 1, "d-pad down moves the popup highlight")
+	await _pad_stick(JOY_AXIS_LEFT_Y, -1.0)
+	check(ui.popup_selected == 0, "stick up moves it back")
+	await _pad_stick(JOY_AXIS_LEFT_Y, 1.0)
+	check(ui.popup_selected == 1, "stick down moves it down")
+	await _pad_button(JOY_BUTTON_DPAD_UP)
+	await _pad_button(JOY_BUTTON_A)
+	check(not ui.is_open and gs.hearts_halves == 7, "Cross on 지금 쓴다 heals")
+
+	var door: Node = null
+	for it in world.room.find_children("*", "Area3D", true, false):
+		if it.has_method("is_door") and it.is_door() and not bool(it.get("locked")) and str(it.get("target_room")) != "":
+			door = it
+			break
+	check(door != null, "(the room has a usable door)")
+	if door != null:
+		var from_room: String = world.room_id
+		p.place(door.position.x, 0)
+		waited = 0
+		while p.current_interactable != door and waited < 60:
+			await _frames(1)
+			waited += 1
+		await _frames(2)
+		await _pad_button(JOY_BUTTON_A)
+		check(await _until(func(): return world.room_id != from_room and not world.transitioning), "Cross goes through a door")
+
+	# Inventory: Triangle opens, Circle (and Triangle, Options) close; Square heals.
+	gs.give_item("pencil_case")
+	gs.give_item("bandage")
+	gs.give_item("bandage")
+	gs.quick_heal_order = "lowest_first"
+	world.player.movement_locked = false
+	await _frames(2)
+	await _pad_button(JOY_BUTTON_Y)
+	check(ui.is_open and not ui.popup_open, "Triangle opens the inventory")
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	await _pad_button(JOY_BUTTON_B)
+	check(not ui.is_open and not world.player.movement_locked, "Circle closes it")
+	await _pad_button(JOY_BUTTON_Y)
+	await _pad_button(JOY_BUTTON_Y)
+	check(not ui.is_open, "Triangle again closes it (and does not reopen it)")
+	await _pad_button(JOY_BUTTON_Y)
+	await _pad_button(JOY_BUTTON_START)
+	check(not ui.is_open, "Options closes it too")
+	var hp: int = gs.hearts_halves
+	await _pad_button(JOY_BUTTON_X)
+	check(gs.hearts_halves == hp + 1 and gs.inventory["bag_items"].size() == 1, "Square quick-heals")
+	await _pad_button(JOY_BUTTON_Y)
+	await _pad_button(JOY_BUTTON_X)
+	check(gs.hearts_halves == hp + 1 and ui.is_open, "Square does nothing while the inventory is open")
+	await _pad_button(JOY_BUTTON_B)
+
+	# The 문방구 panel.
+	gs.set_dev_ddeok(10)
+	world._load_room("stationery", "from_alley")
+	await _frames(3)
+	world.player.place(-3.0, 0)
+	waited = 0
+	while (world.player.current_interactable == null or world.player.current_interactable.shop_id == "") and waited < 60:
+		await _frames(1)
+		waited += 1
+	await _frames(3)
+	var shop: ShopUI = world.shop_ui
+	await _pad_button(JOY_BUTTON_A)
+	check(shop.is_open and shop.selected == 0, "Cross at the counter opens the shop")
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	check(shop.selected == 2, "d-pad down walks the rows")
+	var ddeok_before: int = gs.ddeok
+	await _pad_button(JOY_BUTTON_A)
+	check(shop.last_result["ok"] and gs.ddeok < ddeok_before, "Cross buys")
+	await _pad_button(JOY_BUTTON_DPAD_UP)
+	check(shop.selected == 1, "d-pad up walks back")
+	await _pad_button(JOY_BUTTON_B)
+	check(not shop.is_open and not world.player.movement_locked, "Circle closes the shop")
+	await _stop_world(world)
+
+	# Dialogue: Cross advances, d-pad and stick pick.
+	var res = load(DIALOGUE_PATH)
+	gs.new_game()
+	var box: Node = load(DIALOGUE_BOX_PATH).instantiate()
+	root.add_child(box)
+	await _frames(2)
+	var picked := []
+	box.choice_made.connect(func(i: int, t: String): picked.append(i))
+	box.play(res, "a", [StageStub.new()])
+	await _frames(3)
+	check(box.is_open and box.waiting, "(the box opens on the first line)")
+	await _pad_button(JOY_BUTTON_A)
+	check(box.get_node("Root/Stack/Panel/Box/Line").text == "몰라. 딱지나 해.", "Cross advances a line")
+	await _pad_button(JOY_BUTTON_A)
+	await _frames(2)
+	box.play(res, "a3", [StageStub.new()])
+	await _frames(4)
+	var guard := 0
+	while not box.choosing and guard < 60:
+		if box.waiting:
+			box.advance()
+		await _frames(1)
+		guard += 1
+	check(box.choosing and box.highlighted == 0, "(a choice is up)")
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	check(box.highlighted == 2, "d-pad down moves the highlight")
+	await _pad_button(JOY_BUTTON_A)
+	check(picked == [2], "Cross picks it (picked %s)" % str(picked))
+	guard = 0
+	while not box.choosing and guard < 80:
+		if box.waiting:
+			box.advance()
+		await _frames(1)
+		guard += 1
+	check(box.choosing, "(the next choice is up)")
+	await _pad_stick(JOY_AXIS_LEFT_Y, 1.0)
+	check(box.highlighted == 1, "stick down moves the highlight")
+	await _pad_stick(JOY_AXIS_LEFT_Y, -1.0)
+	check(box.highlighted == 0, "stick up moves it back")
+	await _pad_stick(JOY_AXIS_LEFT_Y, 1.0)
+	await _pad_button(JOY_BUTTON_A)
+	check(picked == [2, 1], "Cross picks with the stick's choice (picked %s)" % str(picked))
+	box.queue_free()
+	await _frames(2)
+
+	# The fight: d-pad + Cross answer, L1 crosses out, Square heals, Cross retries.
+	gs.new_game()
+	gs.add_nunchi(2)
+	gs.give_item("pencil_case")
+	gs.give_item("bandage")
+	gs.quick_heal_order = "lowest_first"
+	gs.begin_fight("eunju")
+	var fight := _make_fight()
+	await _frames(2)
+	check(fight.play_to_freeze() and fight.state == fight.State.FREEZE, "(a blank's freeze)")
+	check(fight.logic.crossed == "", "(nothing crossed out yet)")
+	await _pad_button(JOY_BUTTON_LEFT_SHOULDER)
+	check(fight.logic.crossed != "" and gs.nunchi == 1, "L1 crosses out an option in a freeze")
+	gs.damage(2)
+	var hearts: int = gs.hearts_halves
+	await _pad_button(JOY_BUTTON_X)
+	check(gs.hearts_halves == hearts + 1 and gs.inventory["bag_items"].is_empty(), "Square quick-heals in a fight")
+	var sel: int = fight.selected
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	check(fight.selected != sel, "d-pad down moves the highlight")
+	await _pad_button(JOY_BUTTON_A)
+	check(fight.state != fight.State.FREEZE, "Cross answers")
+	fight.queue_free()
+	await _frames(2)
+
+	gs.new_game()
+	gs.begin_fight("eunju")
+	fight = _make_fight()
+	await _frames(1)
+	fight.run_scripted(func(_n): return false)
+	check(fight.state == fight.State.GAME_OVER, "(the fight is lost)")
+	await _pad_button(JOY_BUTTON_A)
+	check(fight.state == fight.State.PLAYING and fight.retries == 1, "Cross retries from the game over")
+	fight.queue_free()
+	await _frames(2)
+
+	# Title: Cross starts, Circle backs out.
+	gs.saves_dir = SLOT_DIR
+	_clean_slots()
+	DirAccess.make_dir_recursive_absolute(SLOT_DIR)
+	var title: Node = await _open_title()
+	check(title.page == "main" and title.selected == 0, "(the title)")
+	await _pad_button(JOY_BUTTON_DPAD_DOWN)
+	check(title.selected == 3, "d-pad down skips the disabled rows")
+	await _pad_button(JOY_BUTTON_DPAD_UP)
+	await _pad_button(JOY_BUTTON_A)
+	check(title.page == "new", "Cross on 시작하기 opens the slots")
+	await _pad_button(JOY_BUTTON_B)
+	check(title.page == "main", "Circle goes back")
+	await _pad_button(JOY_BUTTON_A)
+	await _pad_button(JOY_BUTTON_A)
+	check(await _until(func(): return _on_map()), "Cross on an empty slot starts a new game")
+	await _leave_scene()
+	_clean_slots()
 
 
 func _test_title() -> void:

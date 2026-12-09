@@ -318,7 +318,7 @@ func _input(event: InputEvent) -> void:
 		_select(selected + 1)
 	elif event.is_action_pressed("confirm"):
 		buy_row(selected)
-	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+	elif event.is_action_pressed("cancel"):
 		close()
 	else:
 		return

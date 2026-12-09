@@ -434,7 +434,7 @@ func _input(event: InputEvent) -> void:
 			_popup_select(popup_selected + 1)
 		elif event.is_action_pressed("confirm"):
 			_popup_choose(popup_selected if not popup_choices.is_empty() else -1)
-		elif _popup_cancellable and event is InputEventKey and event.pressed and (event.keycode == KEY_TAB or event.keycode == KEY_ESCAPE):
+		elif _popup_cancellable and (event.is_action_pressed("inventory") or event.is_action_pressed("cancel")):
 			popup_open = false
 			_popup_callback = Callable()
 			_sync_open()
@@ -448,7 +448,7 @@ func _input(event: InputEvent) -> void:
 		_entry_select(inventory_selected + 1)
 	elif event.is_action_pressed("confirm"):
 		_entry_activate(inventory_selected)
-	elif event is InputEventKey and event.pressed and (event.keycode == KEY_TAB or event.keycode == KEY_ESCAPE):
+	elif event.is_action_pressed("inventory") or event.is_action_pressed("cancel"):
 		close_inventory()
 	else:
 		return
