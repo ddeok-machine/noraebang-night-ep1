@@ -14,12 +14,15 @@
 # and for --ddeok outside a sandbox launch, by design.
 # The load-time labels tests push_error ("SongLabels: labels bad_labels.txt do not apply ..."), the tap
 # tool tests push_warning (its on-screen problems), and a --mark-song without a boss warns, by design.
+# The wallet tests push_error ("Wallet: ... cannot be read") and for a test shop that stocks the 주머니 and 떡,
+# by design.
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 extends SceneTree
 
 const GameStateScript := preload("res://scripts/game_state.gd")
 const SAVE_DIR := "user://test_saves"
+const WALLET_DIR := "user://test_wallet"
 
 var failures := 0
 var checks := 0
@@ -32,6 +35,11 @@ func _initialize() -> void:
 	var real_settings_existed := FileAccess.file_exists(real_settings)
 	var real_settings_before := FileAccess.get_file_as_bytes(real_settings) if real_settings_existed else PackedByteArray()
 	check(_gs().save_path == GameStateScript.SANDBOX_PATH, "the test runner uses the sandbox save path, not the real one")
+	check(_gs().wallet.path == Wallet.SANDBOX_PATH and Wallet.SANDBOX_PATH != Wallet.PATH, "...and the sandbox wallet, not user://wallet.json")
+	var real_wallet_before := _real_wallet()
+	# The run's own wallet, empty, so claims left in the sandbox wallet cannot change a deal.
+	_clean_wallet()
+	_gs().wallet = Wallet.Virtual.new(WALLET_DIR + "/wallet.json")
 	_test_hearts()
 	_test_nunchi()
 	_test_secrets()
@@ -96,6 +104,9 @@ func _initialize() -> void:
 	await _test_shop()
 	await _test_party()
 	await _test_title()
+	await _test_wallet()
+	check(_real_wallet() == real_wallet_before, "the real wallet was never touched by the run")
+	_clean_wallet()
 	check(_real_song_md5s() == song_files_before, "the tests leave the real song JSON and labels file byte-identical")
 	check(FileAccess.get_file_as_bytes(project_path) == project_before, "the fight tests leave project.godot byte-identical")
 	check(_real_saves() == real_before, "the real saves (the slots and the old single save) were never touched by the run")
@@ -330,7 +341,7 @@ func _test_resets() -> void:
 	check(gs.progress == "scene_01", "new_game progress = scene_01")
 	check(GameStateScript.PERSISTS_THROUGH_DEATH.is_empty(), "PERSISTS_THROUGH_DEATH is empty for now")
 	_dirty(gs)
-	gs._death_reset_keeping(["ddeok", "notes", "scores"] as Array[String])
+	gs._death_reset_keeping(["inventory", "notes", "scores"] as Array[String])
 	check(gs.ddeok == 3 and same(gs.notes, ["n"]) and gs.scores.has("eunju"), "listed fields survive the reset (the 눈치 over the cap was lost, not turned into DDEOK)")
 	check(gs.nunchi == 0 and gs.hearts_halves == 10 and gs.progress == "scene_01", "unlisted fields still reset")
 	gs.free()
@@ -374,7 +385,7 @@ func _test_saves() -> void:
 	check(not FileAccess.file_exists(gs.save_path + ".tmp"), "atomic write leaves no temp file")
 	check(not FileAccess.file_exists(gs.save_path + ".bak"), "no .bak on first save")
 	var env = JSON.parse_string(_read(gs.save_path))
-	check(env["game"] == "noraebang-night" and int(env["save_version"]) == 5 and env["state_version"] == "0.4", "envelope fields")
+	check(env["game"] == "noraebang-night" and int(env["save_version"]) == 6 and env["state_version"] == "0.4", "envelope fields")
 	check(not env["state"].has("leaks"), "leaks are not saved")
 
 	var other := make_gs()
@@ -389,7 +400,7 @@ func _test_saves() -> void:
 	check(FileAccess.file_exists(gs.save_path + ".bak"), ".bak created on second save")
 	check(not FileAccess.file_exists(gs.save_path + ".tmp"), "still no temp file")
 	var bak = JSON.parse_string(_read(gs.save_path + ".bak"))
-	check(int(bak["state"]["ddeok"]) == 3, ".bak holds the previous save")
+	check(bak["state"]["inventory"]["pocket"].size() == 3, ".bak holds the previous save")
 
 	# Corrupt main -> falls back to .bak.
 	_write(gs.save_path, "{ not json")
@@ -1352,8 +1363,7 @@ func _test_hud_icons() -> void:
 	check(_eyes_shown(eyes) == 0, "eyes empty again at 눈치 0")
 	check(eyes.get_child_count() == 0 and not hud.ddeok_label.text.contains("DDEOK"), "no number on the eyes, no DDEOK word on the count")
 	for n in [0, 5, 12]:
-		gs.ddeok = n
-		gs.ddeok_changed.emit(n)
+		gs.set_dev_ddeok(n)
 		check(hud.ddeok_label.text == str(n), "DDEOK count reads %d" % n)
 	for h in [10, 7, 1, 0]:
 		gs.hearts_halves = h
@@ -2652,7 +2662,7 @@ func _test_scene2_death() -> void:
 		var box_open: bool = world.dialogue_box.is_open
 		gs.add_nunchi(2)
 		gs.lose_secret("pride", "eunju")
-		gs.ddeok = 3
+		gs.set_dev_ddeok(3)
 		gs.hearts_halves = 1
 		gs.damage(1)
 		await _frames(2)
@@ -5375,7 +5385,7 @@ func _test_items_pure() -> void:
 	var all_named := true
 	for id in names:
 		all_named = all_named and Items.exists(id) and Items.item_name(id) == names[id]
-	check(all_named and Items.ids().size() == 5, "items.json: 필통, 책가방, 공책, 반창고, 빨간약")
+	check(all_named and Items.ids().size() == 7 and Items.item_name("pocket") == "주머니" and Items.item_name("ddeok") == "떡", "items.json: 필통, 책가방, 공책, 반창고, 빨간약, 주머니, 떡")
 	check(Items.kind("pencil_case") == "bag" and Items.slots("pencil_case") == 4 and Items.slots("school_bag") == 12, "필통 has 4 slots, 책가방 12")
 	check(Items.kind("notebook") == "notebook" and Items.pages("notebook") == 3, "공책 has 3 pages")
 	check(Items.heal_halves("bandage") == 1 and Items.heal_halves("red_medicine") == 2 and Items.size_in_bag("bandage") == 1 and Items.size_in_bag("pencil_case") == 3, "반창고 heals ½, 빨간약 1, a 필통 takes 3 slots in a 책가방")
@@ -5532,13 +5542,13 @@ func _test_items_pure() -> void:
 	var l := make_gs()
 	l.save_path = s.save_path
 	check(l.load_game() == OK and l.inventory == s.inventory and l.notes == ["note_2"] and l.destroyed_notes == ["note_1"] and l.dropped == s.dropped, "...and loads back the same: containers, nested 필통, notes, destroyed notes, dropped items")
-	check(GameStateScript.SAVE_VERSION == 5, "the save version is 5 (5b added the shop stock, 6a the party checkpoint, 7a the slots)")
+	check(GameStateScript.SAVE_VERSION == 6, "the save version is 6 (5b the shop stock, 6a the party checkpoint, 7a the slots, 7a-2 the pocket)")
 	var old := {"game": "noraebang-night", "save_version": 1, "state_version": "0.4", "state": {"hearts_halves": 7, "ddeok": 4, "notes": ["note_1", "note_2"], "progress": "sat_roam"}}
 	_write(s.save_path, JSON.stringify(old))
 	var m := make_gs()
 	m.save_path = s.save_path
 	check(m.load_game() == OK and m.hearts_halves == 7 and m.ddeok == 4 and m.progress == "sat_roam", "a version-1 save loads")
-	check(m.inventory == Inventory.empty() and m.notes.is_empty() and m.destroyed_notes.is_empty() and m.dropped.is_empty(), "...with an empty inventory (no bag, no notebook, so no kept notes)")
+	check(m.inventory["bag"] == "" and m.inventory["bag_items"].is_empty() and m.inventory["notebook"] == "" and m.notes.is_empty() and m.destroyed_notes.is_empty() and m.dropped.is_empty(), "...with an empty inventory (no bag, no notebook, so no kept notes)")
 	check(m._migrate_1_to_2({"a": 1}).has("inventory"), "_migrate_1_to_2 exists")
 	_write(s.save_path, JSON.stringify({"game": "noraebang-night", "save_version": 2, "state_version": "0.4", "state": {"inventory": {"bag": "bogus", "notebook": 5}, "dropped": [{"kind": "item"}, 3], "destroyed_notes": ["a", "a", 1]}}))
 	check(m.load_game() == OK and m.inventory == Inventory.empty() and m.dropped.is_empty() and m.destroyed_notes == ["a"], "a damaged inventory in a save is cleaned")
@@ -6048,7 +6058,7 @@ func _test_shop() -> void:
 		stock_ok = stock_ok and Store.price(SHOP, e[0]) == e[1] and Store.starting_stock(SHOP).get(e[0]) == e[2] and Items.exists(e[0])
 	check(stock_ok, "stock: 필통 3x1, 공책 1x1, 반창고 1x3, 빨간약 2x2, all real item ids")
 	check(Store.shop_ids().has(SHOP) and gs.shop_stock.has(SHOP) and same(gs.shop_stock[SHOP], Store.starting_stock(SHOP)), "a new game starts with the full stock")
-	check(GameStateScript.SAVE_VERSION == 5, "save version 5")
+	check(GameStateScript.SAVE_VERSION == 6, "save version 6")
 
 	# buy: not_enough, no_bag.
 	var r: Dictionary = Store.buy(SHOP, "pencil_case")
@@ -6087,7 +6097,7 @@ func _test_shop() -> void:
 	check(gs.load_game() == OK and gs.ddeok == 1 and Store.stock_left(SHOP, "bandage") == 0 and Store.stock_left(SHOP, "pencil_case") == 0 and Store.stock_left(SHOP, "red_medicine") == 1, "DDEOK and stock come back from the save")
 	check(gs.load_game() == OK and Store.stock_left(SHOP, "bandage") == 0 and Store.stock_left(SHOP, "red_medicine") == 1, "loading again never restocks")
 	var saved: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(gs.save_path))
-	check(int(saved["save_version"]) == 5 and int(saved["state"]["shop_stock"][SHOP]["red_medicine"]) == 1, "the save file holds the stock (version 5)")
+	check(int(saved["save_version"]) == 6 and int(saved["state"]["shop_stock"][SHOP]["red_medicine"]) == 1, "the save file holds the stock (version 6)")
 
 	# The death reset restores the starting stock with everything else.
 	gs.death_reset()
@@ -6210,7 +6220,7 @@ func _test_shop() -> void:
 	check(ui.selected == 0, "W moves up")
 
 	# Not enough (3 DDEOK buys the 필통 exactly; try the 빨간약 first with a 1-DDEOK purse).
-	gs.ddeok = 1
+	gs.set_dev_ddeok(1)
 	await _ikey(KEY_S)
 	await _ikey(KEY_S)
 	await _ikey(KEY_S)
@@ -6228,7 +6238,7 @@ func _test_shop() -> void:
 	await _ikey(KEY_ENTER)
 	check(ui.panel_line == "그건 다 팔렸어." and gs.ddeok == 0, "sold out: 그건 다 팔렸어.")
 	var saved2: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(gs.save_path))
-	check(int(saved2["state"]["shop_stock"][SHOP]["pencil_case"]) == 0 and int(saved2["state"]["ddeok"]) == 0, "a purchase saves the game")
+	check(int(saved2["state"]["shop_stock"][SHOP]["pencil_case"]) == 0 and saved2["state"]["inventory"]["pocket"].is_empty(), "a purchase saves the game")
 
 	# A click buys; the bag fills up: 넣을 데가 없잖아.
 	gs.add_ddeok(20)
@@ -6519,8 +6529,8 @@ func _test_party_state() -> void:
 	g.death_reset()
 	check(same(_party_state(g), snap), "a death in the party puts the exact party-start state back")
 	check(g.progress == "party" and g.in_party(), "...and stays in the party")
-	g.party_snapshot["ddeok"] = 99
-	check(g.ddeok != 99, "the snapshot is a copy, not shared with the live state")
+	g.party_snapshot["inventory"]["pocket"].append("dev/99")
+	check(not g.inventory["pocket"].has("dev/99"), "the snapshot is a copy, not shared with the live state")
 	g.free()
 	var h := make_gs()
 	h.set_progress("mon_roam")
@@ -6528,7 +6538,7 @@ func _test_party_state() -> void:
 	h.death_reset()
 	check(h.progress == "scene_01" and h.ddeok == 0 and h.party_snapshot.is_empty(), "a death outside the party is still the reset to Scene 01")
 	h.free()
-	check(GameStateScript.SAVE_VERSION == 5, "save version 5")
+	check(GameStateScript.SAVE_VERSION == 6, "save version 6")
 	_clean_saves()
 	DirAccess.make_dir_recursive_absolute(SAVE_DIR)
 	var old := make_gs()
@@ -6550,7 +6560,7 @@ func _test_party_state() -> void:
 	check(sv.save_game() == OK, "a save inside the party writes")
 	var ld := make_gs()
 	ld.save_path = sv.save_path
-	check(ld.load_game() == OK and ld.progress == "party" and same(ld.party_snapshot, sv.party_snapshot) and ld.ddeok == 7 and ld.party_snapshot["ddeok"] == 2, "the party checkpoint is saved and loaded with the game")
+	check(ld.load_game() == OK and ld.progress == "party" and same(ld.party_snapshot, sv.party_snapshot) and ld.ddeok == 7 and ld.party_snapshot["inventory"]["pocket"].size() == 2, "the party checkpoint is saved and loaded with the game")
 	var bad = JSON.parse_string(_read(sv.save_path))
 	bad["state"]["party_snapshot"]["secrets_held"] = ["pride", "bogus"]
 	bad["state"]["party_snapshot"]["hearts_halves"] = 99
@@ -7184,7 +7194,7 @@ func _write_slot(n: int, progress: String, day: String, ddeok: int) -> void:
 	gs.set_active_slot(n)
 	gs.set_progress(progress)
 	gs.map_day = day
-	gs.ddeok = ddeok
+	gs.set_dev_ddeok(ddeok)
 	gs.save_game()
 	gs.free()
 
@@ -7257,7 +7267,7 @@ func _test_slot_files() -> void:
 	check(gs.save_game() == OK, "(saving it again)")
 	var env: Dictionary = JSON.parse_string(_read(gs.save_path))
 	var stamp := str(env.get("saved_at", ""))
-	check(int(env["save_version"]) == 5 and int(env["slot"]) == 2 and stamp.length() == 19 and stamp[10] == "T", "v5 has saved_at (ISO local) and slot")
+	check(int(env["save_version"]) == 6 and int(env["slot"]) == 2 and stamp.length() == 19 and stamp[10] == "T", "v5 has saved_at (ISO local) and slot")
 	check(absi(Time.get_unix_time_from_datetime_string(stamp) - Time.get_unix_time_from_datetime_string(Time.get_datetime_string_from_system())) <= 60, "saved_at is the local time")
 	check(not gs.slot_summary(1)["used"], "an empty slot")
 	_write(GameStateScript.slot_path(3, SLOT_DIR), JSON.stringify({"game": "noraebang-night", "save_version": 99, "state": {}}))
@@ -7403,7 +7413,7 @@ func _test_title_slots() -> void:
 	check(await _until(func(): return _on_map()), "예 starts the game")
 	check(gs.active_slot == 1 and await _until(func(): return FileAccess.file_exists(gs.save_path)), "...in slot 1")
 	var env: Dictionary = JSON.parse_string(_read(gs.save_path))
-	check(env["state"]["progress"] == "scene_01" and int(env["state"]["ddeok"]) == 0 and int(env["slot"]) == 1, "...at scene_01; the old game is gone")
+	check(env["state"]["progress"] == "scene_01" and env["state"]["inventory"]["pocket"].is_empty() and int(env["slot"]) == 1, "...at scene_01; the old game is gone")
 	check(not str(_slot_files(1).get(".bak", "")).contains("mon_roam"), "...also from the backup")
 	check(_slot_files(2) == two and _slot_files(3) == three, "slots 2 and 3 are untouched")
 	await _leave_scene()
@@ -7433,3 +7443,330 @@ func _test_title_slots() -> void:
 	await _click_at(title.rows[1]["button"].get_global_rect().get_center())
 	check(await _until(func(): return _on_map()) and gs.active_slot == 2, "a click on slot 2 loads it")
 	await _leave_scene()
+
+
+# ── DDEOK, the pocket and the wallet (Build 7a-2) ──────────────────────
+
+const SAT_SOURCES := ["act1/map_01/sat/ddeok_0", "act1/map_01/sat/ddeok_1"]
+
+
+func _real_wallet() -> Dictionary:
+	var out := {}
+	for suffix in ["", ".bak", ".tmp"]:
+		if FileAccess.file_exists(Wallet.PATH + suffix):
+			out[suffix] = FileAccess.get_file_as_bytes(Wallet.PATH + suffix)
+	return out
+
+
+func _clean_wallet() -> void:
+	var dir := DirAccess.open(WALLET_DIR)
+	if dir:
+		for f in dir.get_files():
+			dir.remove(f)
+		DirAccess.remove_absolute(WALLET_DIR)
+
+
+func _fresh_wallet() -> Wallet:
+	_clean_wallet()
+	return Wallet.Virtual.new(WALLET_DIR + "/wallet.json")
+
+
+## Every spot of today's layout that holds a DDEOK: spot id -> source id.
+func _ddeok_spots(layout: Dictionary) -> Dictionary:
+	var out := {}
+	for id in layout:
+		if layout[id]["kind"] == "ddeok":
+			out[id] = layout[id]["sources"][0]
+	return out
+
+
+## A Saturday new game on a fixed seed.
+func _deal_sat(world: Node, seed := 11) -> void:
+	_gs().new_game()
+	_gs().spawn_seed = seed
+	world.deal_layout()
+	world.hud.refresh()
+
+
+func _inv_texts(ui: ItemUI) -> Array:
+	var out: Array = []
+	for c in ui._inv_box.get_children():
+		if not c.is_queued_for_deletion():
+			out.append(c.text)
+	return out
+
+
+## Tab, down to the pocket row, Enter: the action list is up.
+func _open_claim(ui: ItemUI) -> void:
+	if not ui.inventory_open:
+		await _ikey(KEY_TAB)
+	while ui.inventory_selected < ui.entries.size() - 1:
+		await _ikey(KEY_S)
+	await _ikey(KEY_ENTER)
+
+
+func _test_wallet() -> void:
+	var gs := _gs()
+	var old_path: String = gs.save_path
+	var run_wallet: Wallet = gs.wallet
+	await _leave_scene()
+	_test_wallet_file()
+	_test_wallet_deal()
+	_test_wallet_pocket()
+	_test_wallet_migration()
+	await _test_wallet_world()
+	gs.wallet = run_wallet
+	gs.save_path = old_path
+	gs.new_game()
+	_clean_saves()
+
+
+func _test_wallet_file() -> void:
+	print("Wallet file (7a-2)")
+	var w := _fresh_wallet()
+	var path: String = WALLET_DIR + "/wallet.json"
+	check(w.backend_name() == "virtual" and w.balance() == 0 and w.claimed_sources().is_empty(), "a new virtual wallet is empty")
+	var data: Dictionary = JSON.parse_string(_read(path))
+	check(int(data["version"]) == 1 and str(data["wallet_id"]).length() == 32 and int(data["balance"]) == 0 and data["claimed_sources"] == [], "the file: version 1, wallet_id, balance, claimed_sources")
+	var id := str(data["wallet_id"])
+	var results: Array = []
+	w.claim_finished.connect(func(r): results.append(r))
+	w.claim(["act1/map_01/sat/ddeok_0", "legacy/0", "dev/0", "act1/map_01/sat/ddeok_0"])
+	check(results.size() == 1 and results[0]["claimed"] == ["act1/map_01/sat/ddeok_0"] and results[0]["rejected"].size() == 3, "claim emits claim_finished: legacy, dev and a repeat are rejected")
+	check(w.balance() == 1 and w.wallet_id() == id and FileAccess.file_exists(path + ".bak") and not FileAccess.file_exists(path + ".tmp"), "balance 1, the same wallet_id, atomic write with a .bak")
+	w.claim(["act1/map_01/sat/ddeok_0"])
+	check(results[1]["claimed"].is_empty() and w.balance() == 1, "a source is taken once")
+	w.claim(["act1/map_01/sat/ddeok_1"])
+	_write(path, "{ broken")
+	check(w.balance() == 1 and w.wallet_id() == id, "a damaged file falls back to the .bak")
+	_write(path + ".bak", "junk")
+	w.claim(["act1/map_01/mon/ddeok_0"])
+	check(results[-1]["claimed"].is_empty() and _read(path) == "{ broken" and _read(path + ".bak") == "junk", "unreadable: nothing is claimed and the files are left alone")
+	var future := JSON.stringify({"version": 2, "wallet_id": id, "balance": 9, "claimed_sources": []})
+	_write(path, future)
+	w.claim(["act1/map_01/mon/ddeok_0"])
+	check(results[-1]["claimed"].is_empty() and _read(path) == future, "a newer wallet is left alone")
+	var sui := Wallet.Sui.new()
+	var said: Array = []
+	sui.claim_finished.connect(func(r): said.append(r))
+	sui.claim(["act1/map_01/sat/ddeok_0"])
+	check(sui.backend_name() == "not available" and sui.balance() == 0 and sui.claimed_sources().is_empty() and said[0]["claimed"].is_empty() and said[0]["error"] == "not available", "the Sui stub answers 'not available'")
+	_clean_wallet()
+
+
+func _test_wallet_deal() -> void:
+	print("DDEOK sources in the deal (7a-2)")
+	var cfg: Dictionary = DealerScript.merge(DealerScript.load_config(), DealerScript.load_config("res://data/spawns/map_02.json"))
+	check(cfg["sources"] == {"sat": "act1/map_01/sat", "mon": "act1/map_01/mon", "party": "act1/map_02/party"}, "act and map ids come from the spawn files")
+	for day in cfg["budgets"]:
+		var prefix: String = cfg["sources"][day]
+		var want := [prefix + "/ddeok_0", prefix + "/ddeok_1"]
+		var ids_ok := true
+		var claimed_ok := true
+		for seed in 100:
+			var plain: Dictionary = DealerScript.deal(cfg["spots"], cfg["budgets"][day], cfg["extras"], seed, [], [], day, prefix)
+			var found := _ddeok_spots(plain).values()
+			found.sort()
+			ids_ok = ids_ok and found == want
+			var after: Dictionary = DealerScript.deal(cfg["spots"], cfg["budgets"][day], cfg["extras"], seed, [], [], day, prefix, [], PackedStringArray([want[0]]))
+			claimed_ok = claimed_ok and after.size() == plain.size() and _ddeok_spots(after).values() == [want[1]]
+			for spot in plain:
+				if plain[spot]["kind"] == "ddeok" and plain[spot]["sources"][0] == want[0]:
+					claimed_ok = claimed_ok and after[spot] == {"kind": "empty"}
+				else:
+					claimed_ok = claimed_ok and after[spot] == plain[spot]
+		check(ids_ok, "%s: the two DDEOK are %s/ddeok_0 and _1, wherever they lie" % [day, prefix])
+		check(claimed_ok, "%s: a claimed DDEOK is not dealt; its spot gives nothing and every other find stays put" % day)
+	var prefix_sat: String = cfg["sources"]["sat"]
+	var left: Dictionary = DealerScript.deal(cfg["spots"], cfg["budgets"]["sat"], cfg["extras"], 3, ["stove:ddeok"], [], "sat", prefix_sat, [SAT_SOURCES[0]])
+	check(_ddeok_spots(left).values() == [SAT_SOURCES[1]], "after ddeok_0 was picked up, the one left out again is ddeok_1")
+
+
+func _test_wallet_pocket() -> void:
+	print("The pocket (7a-2)")
+	var wallet := _fresh_wallet()
+	var gs := make_gs()
+	gs.wallet = wallet
+	check(gs.inventory["pocket"] == [] and gs.ddeok == 0 and not gs.give_item("pocket") and not gs.give_item("ddeok"), "a new game has an empty pocket; neither it nor 떡 is an item to hand over")
+	gs.pick_up_ddeok(SAT_SOURCES)
+	check(gs.ddeok == 2 and gs.inventory["pocket"] == SAT_SOURCES and gs.ddeok_picked == SAT_SOURCES and not gs.has_bag(), "DDEOK are units with source ids, bag or no bag")
+	for i in 60:
+		gs.add_ddeok(1)
+	check(gs.ddeok == 62, "the pocket has no cap")
+
+	# Spending order: unclaimable first (claimed, legacy, dev), then the most recent.
+	wallet.claim(["act1/map_01/mon/ddeok_0"])
+	gs.inventory["pocket"] = ["legacy/0", SAT_SOURCES[0], "act1/map_01/mon/ddeok_0", "dev/0", SAT_SOURCES[1]]
+	gs.spend_ddeok(3)
+	check(gs.inventory["pocket"] == SAT_SOURCES, "spending takes the claimed, legacy and dev units first")
+	gs.spend_ddeok(1)
+	check(gs.inventory["pocket"] == [SAT_SOURCES[0]], "...then the most recent")
+	gs.inventory["pocket"] = [SAT_SOURCES[0], "dev/0"]
+	check(not gs.spend_ddeok(3) and gs.ddeok == 2, "not enough: nothing is spent")
+
+	# Claiming.
+	gs.inventory["pocket"] = ["legacy/0", SAT_SOURCES[0], "act1/map_01/mon/ddeok_0", "dev/0"]
+	check(gs.claimable_ddeok() == [SAT_SOURCES[0]] and gs.claim_ddeok(), "only the fresh map unit is claimable")
+	check(gs.inventory["pocket"] == ["legacy/0", "act1/map_01/mon/ddeok_0", "dev/0"] and wallet.balance() == 2 and wallet.claimed_sources().has(SAT_SOURCES[0]), "it moves to the wallet; the others stay")
+	check(not gs.claim_ddeok() and wallet.balance() == 2, "nothing left to claim")
+
+	# Deaths, the party checkpoint and fight retries.
+	gs.new_game()
+	gs.pick_up_ddeok(["act1/map_02/party/ddeok_0"])
+	gs.set_progress("party")
+	gs.take_party_snapshot()
+	gs.pick_up_ddeok(["act1/map_02/party/ddeok_1"])
+	gs.death_reset()
+	check(gs.inventory["pocket"] == ["act1/map_02/party/ddeok_0"] and gs.ddeok_picked == ["act1/map_02/party/ddeok_0"], "a party death puts back the checkpoint's pocket and picked sources")
+	gs.begin_fight("eunju")
+	var at_start: Array = gs.inventory["pocket"].duplicate()
+	gs.add_ddeok(2)
+	check(gs.retry_fight() and gs.inventory["pocket"] == at_start, "a fight retry puts the pocket back")
+	gs.new_game()
+	gs.pick_up_ddeok([SAT_SOURCES[1]])
+	gs.death_reset()
+	check(gs.ddeok == 0 and gs.ddeok_picked.is_empty() and gs.claimable_ddeok().is_empty() and not wallet.claimed_sources().has(SAT_SOURCES[1]), "a death outside the party empties the pocket: what was lost cannot be claimed")
+
+	# Not for sale.
+	DirAccess.make_dir_recursive_absolute(SAVE_DIR + "/shop")
+	_write(SAVE_DIR + "/shop/s.json", JSON.stringify({"stock": [{"item": "pocket", "price": 1, "quantity": 1}, {"item": "ddeok", "price": 1, "quantity": 1}, {"item": "bandage", "price": 1, "quantity": 1}]}))
+	Store.dir = SAVE_DIR + "/shop"
+	Store.clear_cache()
+	check(Store.stock_entries("s").size() == 1, "a shop cannot stock the 주머니 or 떡")
+	Store.dir = Store.DEFAULT_DIR
+	Store.clear_cache()
+	DirAccess.remove_absolute(SAVE_DIR + "/shop/s.json")
+	DirAccess.remove_absolute(SAVE_DIR + "/shop")
+
+	# The same source in two slots.
+	_clean_wallet()
+	gs.new_game()
+	gs.pick_up_ddeok([SAT_SOURCES[0]])
+	gs.save_path = SAVE_DIR + "/slot_a.json"
+	gs.save_game()
+	gs.save_path = SAVE_DIR + "/slot_b.json"
+	gs.save_game()
+	gs.save_path = SAVE_DIR + "/slot_a.json"
+	check(gs.load_game() == OK and gs.claim_ddeok() and gs.ddeok == 0, "slot 1 claims the source")
+	gs.save_path = SAVE_DIR + "/slot_b.json"
+	check(gs.load_game() == OK and gs.ddeok == 1 and gs.claimable_ddeok().is_empty() and not gs.claim_ddeok() and wallet.balance() == 1, "slot 2's copy cannot be claimed")
+	check(gs.spend_ddeok(1) and gs.ddeok == 0, "...but it can be spent")
+
+	# Crash safety: the wallet is written, the save is not.
+	_clean_wallet()
+	gs.new_game()
+	gs.pick_up_ddeok([SAT_SOURCES[0]])
+	gs.save_path = SAVE_DIR + "/crash.json"
+	gs.save_game()
+	gs.claim_ddeok()
+	check(gs.load_game() == OK and gs.ddeok == 1 and not gs.claim_ddeok() and wallet.balance() == 1, "wallet written, save not: no double claim on relaunch")
+	gs.free()
+	_clean_saves()
+
+
+func _test_wallet_migration() -> void:
+	print("Save v5 -> v6 (7a-2)")
+	_clean_saves()
+	DirAccess.make_dir_recursive_absolute(SAVE_DIR)
+	var gs := make_gs()
+	gs.wallet = _fresh_wallet()
+	gs.save_path = SAVE_DIR + "/v5.json"
+	var inv := {"bag": "pencil_case", "bag_items": ["bandage"], "case": "", "case_items": [], "notebook": ""}
+	var state := {"hearts_halves": 8, "nunchi": 1, "ddeok": 3, "progress": "party", "map_day": "party", "inventory": inv,
+			"in_fight": true, "current_boss": "eunju",
+			"fight_snapshot": {"hearts_halves": 8, "nunchi": 1, "inventory": inv.duplicate(true), "notes": []},
+			"party_snapshot": {"hearts_halves": 10, "ddeok": 2, "inventory": inv.duplicate(true)}}
+	_write(gs.save_path, JSON.stringify({"game": "noraebang-night", "save_version": 5, "state_version": "0.4", "state": state}))
+	check(gs.load_game() == OK and gs.ddeok == 3 and gs.inventory["pocket"] == ["legacy/0", "legacy/1", "legacy/2"] and gs.inventory["bag_items"] == ["bandage"], "a balance of 3 becomes legacy/0..2; the bag is kept")
+	check(gs.claimable_ddeok().is_empty() and gs.fight_snapshot["inventory"]["pocket"].size() == 3 and gs.party_snapshot["inventory"]["pocket"] == ["legacy/0", "legacy/1"], "never claimable; both snapshots get their pockets")
+	check(gs.retry_fight() and gs.ddeok == 3, "a retry of a migrated fight keeps the DDEOK")
+	check(gs.restore_party_snapshot() and gs.ddeok == 2 and gs.spend_ddeok(2), "...and a migrated checkpoint restores its own, spendable")
+	gs.save_game()
+	var env: Dictionary = JSON.parse_string(_read(gs.save_path))
+	check(int(env["save_version"]) == 6 and not env["state"].has("ddeok"), "the v6 save holds no ddeok balance")
+	gs.free()
+	_clean_saves()
+
+
+func _test_wallet_world() -> void:
+	print("Pocket and wallet in the map (7a-2)")
+	var gs := _gs()
+	var wallet := _fresh_wallet()
+	gs.wallet = wallet
+	var cfg: Dictionary = DealerScript.load_config()
+	var world: Node = await _start_world()
+	var ui: ItemUI = world.item_ui
+
+	# Picking up through the real UI, without a bag and with one.
+	_deal_sat(world)
+	var spots := _ddeok_spots(world.layout)
+	var ids: Array = spots.keys()
+	check(ids.size() == 2, "two DDEOK on the day")
+	await _search_spot(world, cfg, ids[0])
+	check(gs.inventory["pocket"] == [spots[ids[0]]] and world.hud.ddeok_label.text == "1" and not gs.has_bag(), "no bag: the pickup adds the unit with its source id; the HUD says 1")
+	await _close_text(world)
+	gs.give_item("pencil_case")
+	await _search_spot(world, cfg, ids[1])
+	check(gs.inventory["pocket"] == [spots[ids[0]], spots[ids[1]]] and world.hud.ddeok_label.text == "2", "with a bag too; the HUD says 2")
+	await _close_text(world)
+
+	# Without a bag the inventory opens once there is DDEOK.
+	gs.inventory["bag"] = ""
+	gs.add_ddeok(2)
+	await _ikey(KEY_TAB)
+	check(ui.inventory_open and _inv_texts(ui).has("주머니") and _inv_texts(ui).has("지갑: 0") and ui.entries.size() == 1 and ui.entries[0]["type"] == "ddeok", "Tab with only a pocket: 주머니, the 떡 row, 지갑: 0")
+	check(str(ui._entry_buttons[0].text).ends_with("떡 ×4"), "the row reads 떡 ×4")
+	await _ikey(KEY_ENTER)
+	check(ui.popup_open and ui.popup_title == "떡" and same(ui.popup_choices, ["지갑에 넣는다"]), "Enter on it: the action 지갑에 넣는다")
+	await _ikey(KEY_ESCAPE)
+	check(not ui.popup_open and ui.inventory_open and gs.ddeok == 4 and wallet.balance() == 0, "Esc backs out without claiming")
+
+	# The claim, by key.
+	gs.save_game()
+	await _open_claim(ui)
+	await _ikey(KEY_ENTER)
+	check(wallet.balance() == 2 and gs.inventory["pocket"] == ["dev/0", "dev/1"] and world.hud.ddeok_label.text == "2", "the two found units go to the wallet; the dev ones stay")
+	check(wallet.claimed_sources().has(spots[ids[0]]) and wallet.claimed_sources().has(spots[ids[1]]), "their sources are recorded")
+	check(ItemUI.last_toast == "지갑에 넣었다." and _inv_texts(ui).has("지갑: 2"), "지갑에 넣었다.; the line reads 지갑: 2")
+	var env: Dictionary = JSON.parse_string(_read(gs.save_path))
+	check(env["state"]["inventory"]["pocket"] == ["dev/0", "dev/1"], "the claim autosaves")
+	var toasts := ItemUI.toast_count
+	await _open_claim(ui)
+	await _ikey(KEY_ENTER)
+	check(ItemUI.last_toast == "지갑에 넣을 떡이 없다." and ItemUI.toast_count == toasts + 1 and wallet.balance() == 2 and gs.ddeok == 2, "none claimable: 지갑에 넣을 떡이 없다.")
+	await _ikey(KEY_TAB)
+	check(not ui.is_open and not world.player.movement_locked, "Tab closes the inventory")
+
+	# By click.
+	gs.pick_up_ddeok(["act1/map_01/mon/ddeok_0"])
+	await _ikey(KEY_TAB)
+	await _click_at(ui._entry_buttons[-1].get_global_rect().get_center())
+	await _click_at(ui._popup_buttons[0].get_global_rect().get_center())
+	check(wallet.balance() == 3 and gs.ddeok == 2, "a click on the row and on 지갑에 넣는다 claims too")
+	await _ikey(KEY_TAB)
+
+	# Replay in another slot: the same deal, minus the claimed DDEOK.
+	gs.save_path = WORLD_SAVE_DIR + "/slot_other.json"
+	wallet = _fresh_wallet()
+	gs.wallet = wallet
+	_deal_sat(world)
+	var first: Dictionary = world.layout.duplicate(true)
+	await _search_spot(world, cfg, ids[0])
+	await _close_text(world)
+	await _open_claim(ui)
+	await _ikey(KEY_ENTER)
+	await _ikey(KEY_TAB)
+	_deal_sat(world)
+	check(world.layout.size() == first.size() and _ddeok_spots(world.layout) == {ids[1]: spots[ids[1]]}, "a replay deals as many spots; the claimed DDEOK is gone, the unclaimed one is there")
+	await _search_spot(world, cfg, ids[0])
+	check(world._text_label.text == cfg["lines"]["empty"] and gs.ddeok == 0 and gs.is_collected(MAP_KEY, "%s:empty" % ids[0]), "its spot is searchable and gives nothing")
+	await _close_text(world)
+	await _search_spot(world, cfg, ids[1])
+	check(gs.inventory["pocket"] == [spots[ids[1]]], "the other is picked up as before")
+	await _close_text(world)
+
+	# --ddeok units cannot be claimed.
+	world.set_ddeok_dev(3, true)
+	check(gs.inventory["pocket"] == ["dev/0", "dev/1", "dev/2"] and gs.claimable_ddeok().is_empty() and world.hud.ddeok_label.text == "3", "--ddeok N gives dev/<i> units, never claimable")
+	check(_parse_args(["--capture-wallet"])["capture_wallet"] and GameStateScript.wants_sandbox(PackedStringArray(["--capture-wallet"])), "--capture-wallet parses and is sandboxed")
+	await _stop_world(world)

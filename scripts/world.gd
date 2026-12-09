@@ -17,6 +17,9 @@
 #   (progress boss1_done; Enter there returns to the title, scenes/title.tscn).
 #   Capture the chain's title card, the fight's first frame, the summary and the end card:
 #     godot --path . -- --capture-chain
+#   Capture the wallet (the pocket in the inventory, the claim message, a replayed room whose
+#   claimed DDEOK is gone):
+#     godot --path . -- --capture-wallet
 #   Launch options: --new-game ignores any save; --seed N forces the spot layout; --slot N (default 1)
 #   picks the save slot. Any user arg skips the title.
 #   Capture the 골목길 with 현정, the TV and the news line:
@@ -31,8 +34,8 @@
 #   --no-audio plays no track (the silent clock). Audio is also off for --fight-auto, every
 #   --capture-* mode, script runs and a headless display.
 #   --sandbox, every --capture-* mode, --check-song, --mark-song, --skip-to, --fight, --fight-auto,
-#   --hearts, --nunchi, --known, --give and --heal-order use a throwaway save and settings under
-#   user://sandbox/ and never touch the real ones (GameState.wants_sandbox).
+#   --hearts, --nunchi, --known, --give and --heal-order use a throwaway save, settings and wallet
+#   under user://sandbox/ and never touch the real ones (GameState.wants_sandbox).
 #   Dev only: --nunchi N sets the 눈치 (0-cap); --known a,b makes the fight's boss know those
 #   card ids (loaded blanks and taunts).
 #   Capture the item screens (no-bag popup, note popup without a notebook, a 필통 inventory,
@@ -163,6 +166,7 @@ func _ready() -> void:
 	item_ui.closed.connect(update_lock)
 	item_ui.dropped.connect(_on_item_dropped)
 	add_child(item_ui)
+	GameState.ddeok_claim_finished.connect(_on_ddeok_claimed)
 	shop_ui = ShopUI.new()
 	shop_ui.opened.connect(update_lock)
 	shop_ui.closed.connect(update_lock)
@@ -194,7 +198,7 @@ func _ready() -> void:
 	var args := parse_launch_args(PackedStringArray() if GameState.booted else OS.get_cmdline_user_args())
 	GameState.booted = true
 	_forced_seed = args["seed"]
-	var capturing: bool = args["capture_map"] or args["capture_hud"] or args["capture_dialogue"] or args["capture_alley"] or args["capture_rooms"] or args["capture_fight"] or args["capture_items"] or args["capture_shop"] or args["capture_party"] or args["capture_chain"]
+	var capturing: bool = args["capture_map"] or args["capture_hud"] or args["capture_dialogue"] or args["capture_alley"] or args["capture_rooms"] or args["capture_fight"] or args["capture_items"] or args["capture_shop"] or args["capture_party"] or args["capture_chain"] or args["capture_wallet"]
 	labels_visible = not args["no_labels"]
 	capture_mode = capturing
 	if capturing:
@@ -257,6 +261,8 @@ func _ready() -> void:
 		_run_capture_party()
 	elif args["capture_chain"]:
 		_run_capture_chain()
+	elif args["capture_wallet"]:
+		_run_capture_wallet()
 	elif begin_progress:
 		begin()
 
@@ -284,14 +290,14 @@ func _build_map_nodes() -> void:
 ## "capture_fight": bool, "fight": String boss id ("" = none), "fight_auto": "" | "right" | "wrong" | "mixed",
 ## "no_audio": bool, "check_song": String boss id ("" = none), "mark_song": String boss id ("" = none), "hearts_halves": int (-1 = none), "skip_to": String ("" = none),
 ## "nunchi": int (-1 = none), "known": Array[String] card ids, "capture_items": bool,
-## "ddeok": int (-1 = none), "capture_shop": bool, "capture_party": bool, "capture_chain": bool, "give": Array[String] item ids, "heal_order": "" | "lowest_first" | "highest_first"}
+## "ddeok": int (-1 = none), "capture_shop": bool, "capture_party": bool, "capture_chain": bool, "capture_wallet": bool, "give": Array[String] item ids, "heal_order": "" | "lowest_first" | "highest_first"}
 static func parse_launch_args(args: PackedStringArray) -> Dictionary:
 	var parsed := {"new_game": "--new-game" in args, "seed": -1,
 			"capture_map": "--capture-map" in args, "capture_hud": "--capture-hud" in args,
 			"capture_dialogue": "--capture-dialogue" in args, "capture_alley": "--capture-alley" in args, "capture_rooms": "--capture-rooms" in args,
 			"capture_fight": "--capture-fight" in args, "fight": "", "fight_auto": "",
 			"no_labels": "--no-labels" in args, "no_audio": "--no-audio" in args, "check_song": "", "mark_song": "", "hearts_halves": -1, "skip_to": "", "nunchi": -1, "known": [],
-			"capture_items": "--capture-items" in args, "give": [], "heal_order": "", "ddeok": -1, "capture_shop": "--capture-shop" in args, "capture_party": "--capture-party" in args, "capture_chain": "--capture-chain" in args}
+			"capture_items": "--capture-items" in args, "give": [], "heal_order": "", "ddeok": -1, "capture_shop": "--capture-shop" in args, "capture_party": "--capture-party" in args, "capture_chain": "--capture-chain" in args, "capture_wallet": "--capture-wallet" in args}
 	var at := args.find("--seed")
 	if at != -1:
 		if at + 1 < args.size() and args[at + 1].is_valid_int() and int(args[at + 1]) >= 0:
@@ -417,8 +423,7 @@ func set_ddeok_dev(n: int, sandboxed: bool) -> void:
 	if not sandboxed:
 		push_warning("World: --ddeok only works with --sandbox (or a capture mode); ignoring it")
 		return
-	GameState.ddeok = maxi(n, 0)
-	GameState.ddeok_changed.emit(GameState.ddeok)
+	GameState.set_dev_ddeok(maxi(n, 0))
 
 
 ## Dev only (--nunchi): sets the 눈치 directly, clamped to 0..cap.
@@ -688,8 +693,10 @@ func deal_layout() -> void:
 		push_error("World: no spot budget for day '%s'" % day)
 		layout = {}
 		return
+	var claimed: PackedStringArray = GameState.wallet.claimed_sources()
 	layout = SpawnDealerScript.deal(spawn_config["spots"], budgets[day], spawn_config["extras"],
-			GameState.spawn_seed, GameState.collected.get(collected_key(), []), GameState.notes_unavailable(), day)
+			GameState.spawn_seed, GameState.collected.get(collected_key(), []), GameState.notes_unavailable(), day,
+			spawn_config["sources"].get(day, ""), GameState.ddeok_picked, claimed)
 
 
 func autosave() -> void:
@@ -905,7 +912,10 @@ func _search(spot_id: String) -> void:
 	var text: String = lines.get(kind, kind)
 	match kind:
 		"ddeok":
-			GameState.add_ddeok(entry["amount"])
+			if entry.has("sources"):
+				GameState.pick_up_ddeok(entry["sources"])
+			else:
+				GameState.add_ddeok(entry["amount"])
 			text = text.format({"amount": entry["amount"]})
 		"trap":
 			text = text.format({"name": entry["name"], "damage": hearts_text(entry["damage"])})
@@ -955,6 +965,14 @@ func _offer_note(note_id: String, on_taken: Callable) -> void:
 		if choice == 1:
 			GameState.destroy_note(note_id)
 			on_taken.call())
+
+
+## The wallet has written and the units are out of the pocket: save, then say so.
+func _on_ddeok_claimed(result: Dictionary) -> void:
+	if result.get("claimed", []).is_empty():
+		return
+	autosave()
+	item_ui.toast(item_ui.wallet_text("claimed"))
 
 
 ## Something put down from the inventory lies where 보람 stands until the day changes.
@@ -1663,7 +1681,7 @@ func _run_capture_shop() -> void:
 			return false
 		return true
 	GameState.new_game()
-	GameState.ddeok = 4
+	GameState.set_dev_ddeok(4)
 	_load_room("stationery", "from_alley")
 	hud.refresh()
 	var row_of := func(item: String) -> int:
@@ -1839,6 +1857,70 @@ func _run_capture_chain() -> void:
 	print("progress at the end card: ", GameState.progress)
 	print("adapter: ", RenderingServer.get_video_adapter_name())
 	get_tree().quit(0 if ok and GameState.progress == "boss1_done" else 1)
+
+
+## Three PNGs of the wallet (sandboxed; the sandbox wallet starts empty, nothing is saved): the
+## inventory with a claimable and two unclaimable units, the same after the claim, and a replay of the
+## day where the claimed DDEOK's spot gives nothing.
+func _run_capture_wallet() -> void:
+	fade_time = 0.0
+	var ok := true
+	var shot := func(shot_name: String) -> bool:
+		for i in 8:
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var img := get_viewport().get_texture().get_image()
+		var path := "%s/%s.png" % [Shots.dir(), shot_name]
+		img.save_png(path)
+		img.convert(Image.FORMAT_RGB8)
+		img.resize(480, 270)
+		var lum := _mean_luminance(img)
+		print("%s  %s  luminance %.4f" % [shot_name, path, lum])
+		if lum < 0.01:
+			print("FAIL: %s is (nearly) black" % shot_name)
+			return false
+		return true
+	for suffix in ["", ".bak", ".tmp"]:
+		DirAccess.remove_absolute(Wallet.SANDBOX_PATH + suffix)
+	var deal_day := func() -> void:
+		GameState.new_game()
+		GameState.spawn_seed = 7
+		deal_layout()
+		hud.refresh()
+	deal_day.call()
+	var spot := ""
+	for id in layout:
+		if layout[id]["kind"] == "ddeok" and spot == "":
+			spot = id
+	var stand_at_spot := func() -> void:
+		_load_room(spawn_config["spots"][spot]["room"], "")
+		for it in room.find_children("*", "Area3D", true, false):
+			if it.get("spot_id") == spot:
+				player.place(it.position.x, 0)
+		room.update_camera()
+	stand_at_spot.call()
+	GameState.give_item("pencil_case")
+	_search(spot)
+	_close_text()
+	GameState.add_ddeok(2)
+	item_ui.open_inventory()
+	item_ui.select_pocket()
+	ok = await shot.call("wallet_inventory") and ok
+	item_ui.claim_pocket()
+	ok = ok and GameState.ddeok == 2 and GameState.wallet.balance() == 1
+	ok = await shot.call("wallet_claimed") and ok
+	item_ui.reset()
+	item_ui.get_node("ToastLayer").free()
+	deal_day.call()
+	stand_at_spot.call()
+	for i in 8:
+		await get_tree().physics_frame
+	ok = ok and layout.get(spot, {}).get("kind") == "empty"
+	_search(spot)
+	ok = await shot.call("wallet_replay") and ok
+	print("replayed spot: %s (%s)" % [spot, layout.get(spot, {}).get("kind")])
+	print("adapter: ", RenderingServer.get_video_adapter_name())
+	get_tree().quit(0 if ok else 1)
 
 
 func _mean_luminance(img: Image) -> float:
