@@ -1,7 +1,9 @@
 # The rules of 보람's containers, as pure functions on a plain dictionary (so a save, a fight
 # snapshot and a test can all hold one):
 #   {"bag": item id or "", "bag_items": [heal item ids], "case": nested bag id or "",
-#    "case_items": [heal item ids in the nested bag], "notebook": item id or ""}
+#    "case_items": [heal item ids in the nested bag], "notebook": item id or "",
+#    "pocket": [DDEOK source ids]}
+# The 주머니 (pocket) is always there: it holds only DDEOK, one source id per unit, with no cap.
 # The bag slot holds a 필통 or a 책가방; a bag with size_in_bag > 0 (the 필통) can ride inside a bag
 # with size_in_bag 0 (the 책가방), taking size_in_bag of its slots and keeping its own slots and
 # contents. One level only. The notebook's notes live in GameState.notes (one per page).
@@ -13,7 +15,7 @@ extends RefCounted
 
 
 static func empty() -> Dictionary:
-	return {"bag": "", "bag_items": [], "case": "", "case_items": [], "notebook": ""}
+	return {"bag": "", "bag_items": [], "case": "", "case_items": [], "notebook": "", "pocket": []}
 
 
 static func has_bag(inv: Dictionary) -> bool:
@@ -212,6 +214,11 @@ static func normalize(raw: Variant) -> Dictionary:
 	var nb = raw.get("notebook", "")
 	if typeof(nb) == TYPE_STRING and Items.kind(nb) == "notebook":
 		out["notebook"] = nb
+	var pocket = raw.get("pocket", [])
+	if typeof(pocket) == TYPE_ARRAY:
+		for s in pocket:
+			if typeof(s) == TYPE_STRING and s != "" and not out["pocket"].has(s):
+				out["pocket"].append(s)
 	return out
 
 

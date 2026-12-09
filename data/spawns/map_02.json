@@ -1,4 +1,5 @@
 {
+	"act": "act1",
 	"map": "map_02",
 	"_comment": "Party finds (Build 6a), same deal as the school: 2 DDEOK, 1 extra with map_01's weights, 2 traps. Only three spots carry a trap (the 장식장, the sofa, the fridge); the other spots hold rewards only. Damage is in halves (2 = a whole heart). Names are English dev labels.",
 	"budgets": {

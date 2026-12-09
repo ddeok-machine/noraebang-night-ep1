@@ -4,9 +4,12 @@
 # Spot ids and entries:
 #   spots   spot_id -> {"room", "days": [..], "trap": {"name", "damage" (halves), "weight"} (optional)}
 #   budget  {"ddeok", "ddeok_amount", "extras", "traps"} for the whole map-day
+#   prefix  "<act>/<map>/<day>" for the day's DDEOK source ids (act and map from the spawn file's top
+#           level; config "sources": day -> prefix)
 #   extras  id -> {"kind": "note", "weight", "ids": [note ids]} or
 #                 {"kind": "health", "weight", "name", "heal" (halves)}
-#   result  spot_id -> {"kind": "ddeok" | "note" | "health" | "trap", ...}
+#   result  spot_id -> {"kind": "ddeok" | "note" | "health" | "trap" | "empty", ...}; a ddeok entry has
+#           "sources", one id per unit. "empty" is a DDEOK the wallet already has: it keeps its place.
 # A spot missing from the result holds nothing.
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
@@ -32,9 +35,15 @@ static func load_config(spawns_path: String = SPAWNS_PATH, notes_path: String = 
 	for id in extras:
 		if extras[id].get("kind") == "note":
 			extras[id]["ids"] = notes.keys()
+	var act := str(data.get("act", ""))
+	var map := str(data.get("map", ""))
+	var sources := {}
+	for day in data.get("budgets", {}):
+		sources[day] = "" if act == "" or map == "" else "%s/%s/%s" % [act, map, day]
 	var config := {
 		"spots": data.get("spots", {}),
 		"budgets": data.get("budgets", {}),
+		"sources": sources,
 		"extras": extras,
 		"lines": data.get("lines", {}),
 		"notes": notes,
@@ -55,6 +64,7 @@ static func merge(a: Dictionary, b: Dictionary) -> Dictionary:
 	var out := a.duplicate(true)
 	out["spots"].merge(b["spots"])
 	out["budgets"].merge(b["budgets"])
+	out["sources"].merge(b["sources"])
 	for key in ["extras", "lines", "notes"]:
 		if out[key].is_empty():
 			out[key] = b[key]
@@ -67,9 +77,15 @@ static func _read_json(path: String) -> Variant:
 	return JSON.parse_string(FileAccess.get_file_as_string(path))
 
 
-## `collected` is the entry list for this map-day ("<spot_id>:<kind>").
+## The id of DDEOK unit `i` of a map-day's deal (its index in the deal, not its spot).
+static func source_id(prefix: String, i: int) -> String:
+	return "%s/ddeok_%d" % [prefix, i]
+
+
+## `collected` is the entry list for this map-day ("<spot_id>:<kind>"), `picked` the DDEOK sources
+## this save has picked up, `claimed` the wallet's sources; without a `prefix` the DDEOK have no ids.
 static func deal(spots: Dictionary, budget: Dictionary, extras: Dictionary, seed: int,
-		collected: Array, notes_owned: Array, day: String) -> Dictionary:
+		collected: Array, notes_owned: Array, day: String, prefix := "", picked = [], claimed = []) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed
 	var searched := {}
@@ -117,8 +133,7 @@ static func deal(spots: Dictionary, budget: Dictionary, extras: Dictionary, seed
 		pool[j] = tmp
 	var rewards: Array = []
 	var ddeok_left := maxi(int(budget.get("ddeok", 0)) - taken["ddeok"], 0)
-	for i in ddeok_left:
-		rewards.append({"kind": "ddeok", "amount": int(budget.get("ddeok_amount", 1))})
+	rewards.append_array(_ddeok_rewards(budget, prefix, ddeok_left, picked, claimed))
 	var dealt_notes: Array = []
 	var extras_left := maxi(int(budget.get("extras", 0)) - taken["extras"], 0)
 	for i in extras_left:
@@ -130,6 +145,27 @@ static func deal(spots: Dictionary, budget: Dictionary, extras: Dictionary, seed
 	for i in mini(rewards.size(), pool.size()):
 		layout[pool[i]] = rewards[i]
 	return layout
+
+
+## The next `count` DDEOK of the day that this save has not picked up. A claimed unit is not dealt:
+## a DDEOK with nothing left to give is an "empty" entry, so every other find stays where it was.
+static func _ddeok_rewards(budget: Dictionary, prefix: String, count: int, picked, claimed) -> Array:
+	var amount := int(budget.get("ddeok_amount", 1))
+	var out: Array = []
+	for i in int(budget.get("ddeok", 0)):
+		if out.size() >= count:
+			break
+		if prefix == "":
+			out.append({"kind": "ddeok", "amount": amount})
+			continue
+		var sources: Array = []
+		for j in amount:
+			sources.append(source_id(prefix, i * amount + j))
+		if sources.any(func(s): return picked.has(s)):
+			continue
+		sources = sources.filter(func(s): return not claimed.has(s))
+		out.append({"kind": "empty"} if sources.is_empty() else {"kind": "ddeok", "amount": sources.size(), "sources": sources})
+	return out
 
 
 static func _trap_weight(spot: Dictionary) -> int:

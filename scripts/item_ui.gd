@@ -2,8 +2,8 @@
 # inventory (Tab), and a short toast. All keyboard (W/S + Enter) or mouse (click); while any of
 # them is open `is_open` is true and the owner keeps movement locked.
 #
-# Korean text is only what the design gives: the messages below, the choice labels and the item
-# names. English text in brackets is placeholder.
+# Korean text is only what the design gives: the messages below, the choice labels, the item names
+# and the wallet strings (data/ui/menu.json). English text in brackets is placeholder.
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 class_name ItemUI
@@ -29,6 +29,7 @@ const ACTIONS_NOTE: Array[String] = [CHOICE_READ, CHOICE_DROP, CHOICE_THROW_AWAY
 const HINT_POPUP := "[placeholder] W/S + Enter, or click"
 const HINT_INVENTORY := "[placeholder] Tab / Esc: close   W/S + Enter, or click"
 const EMPTY_ROW := "—"
+const MENU_PATH := "res://data/ui/menu.json"
 const TOAST_TIME := 1.6
 const TOAST_FADE := 0.4
 const COLOR_SELECTED := Color(1.0, 0.85, 0.4)
@@ -49,10 +50,14 @@ var popup_body := ""
 var popup_choices: Array[String] = []
 var popup_selected := 0
 var inventory_selected := 0
-## The selectable inventory entries, top to bottom: {"type": "heal", "key", "id"} or {"type": "note", "id"}.
+## The selectable inventory entries, top to bottom: {"type": "heal", "key", "id"}, {"type": "note", "id"}
+## or, last, {"type": "ddeok"} (the pocket, when it holds any).
 var entries: Array[Dictionary] = []
 
 var _popup_callback := Callable()
+## Esc or Tab closes this popup without choosing (the claim cannot be undone).
+var _popup_cancellable := false
+var _wallet_text: Dictionary = {}
 var _shade: ColorRect
 var _popup_panel: PanelContainer
 var _popup_title_label: Label
@@ -74,7 +79,18 @@ static func _gs() -> Node:
 	return (Engine.get_main_loop() as SceneTree).root.get_node("GameState")
 
 
+## A wallet string from data/ui/menu.json.
+func wallet_text(key: String) -> String:
+	return str(_wallet_text.get(key, key))
+
+
 func _ready() -> void:
+	var menu = JSON.parse_string(FileAccess.get_file_as_string(MENU_PATH))
+	if typeof(menu) == TYPE_DICTIONARY and typeof(menu.get("wallet")) == TYPE_DICTIONARY:
+		_wallet_text = menu["wallet"]
+	else:
+		push_error("ItemUI: no wallet strings in %s" % MENU_PATH)
+	_gs().ddeok_changed.connect(_on_ddeok_changed)
 	_shade = ColorRect.new()
 	_shade.color = Color(0, 0, 0, 0.55)
 	_shade.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -146,7 +162,8 @@ func _sync_open() -> void:
 ## A choice popup: `title` (and an optional `body`), then `choices` to pick with W/S + Enter or a
 ## click. `callback.call(index)` runs after the popup has closed. With no choices it is a message
 ## that Enter closes (the callback gets -1).
-func show_popup(title: String, body: String, choices: Array, callback: Callable = Callable()) -> void:
+func show_popup(title: String, body: String, choices: Array, callback: Callable = Callable(), cancellable := false) -> void:
+	_popup_cancellable = cancellable
 	popup_title = title
 	popup_body = body
 	popup_choices = []
@@ -204,9 +221,9 @@ func _popup_choose(i: int) -> void:
 		_rebuild_inventory()
 
 
-## Opens the inventory. False when there is nothing to show (no bag, no notebook).
+## Opens the inventory. False when there is nothing to show (no bag, no notebook, no DDEOK).
 func open_inventory() -> bool:
-	if inventory_open or (not _gs().has_bag() and not _gs().has_notebook()):
+	if inventory_open or (not _gs().has_bag() and not _gs().has_notebook() and _gs().ddeok == 0):
 		return false
 	inventory_open = true
 	inventory_selected = 0
@@ -233,6 +250,10 @@ func reset() -> void:
 func _on_inventory_changed() -> void:
 	if inventory_open:
 		_rebuild_inventory()
+
+
+func _on_ddeok_changed(_value: int) -> void:
+	_on_inventory_changed()
 
 
 # ── The inventory screen ───────────────────────────────────────────────
@@ -276,6 +297,14 @@ func _rebuild_inventory() -> void:
 				_add_entry({"type": "note", "id": id}, "%d. %s" % [p + 1, _excerpt(id)])
 			else:
 				_inv_box.add_child(_label("%d. %s" % [p + 1, EMPTY_ROW], 26, COLOR_DIM))
+	_inv_box.add_child(_label(Items.item_name("pocket"), 28, COLOR_SELECTED))
+	var ddeok_row := "%s ×%d" % [Items.item_name("ddeok"), _gs().ddeok]
+	if _gs().ddeok > 0:
+		_add_entry({"type": "ddeok"}, ddeok_row)
+	else:
+		_inv_box.add_child(_label(ddeok_row, 26, COLOR_DIM))
+	if _gs().wallet != null:
+		_inv_box.add_child(_label(wallet_text("balance").format({"n": _gs().wallet.balance()}), 28))
 	var hint := _label(HINT_INVENTORY, 20, COLOR_DIM)
 	_inv_box.add_child(hint)
 	inventory_selected = clampi(inventory_selected, 0, maxi(entries.size() - 1, 0))
@@ -347,8 +376,26 @@ func _entry_activate(i: int) -> void:
 	var entry := entries[i]
 	if entry["type"] == "heal":
 		show_popup(Items.item_name(entry["id"]), "", ACTIONS_HEAL, func(c): _heal_action(entry, c))
-	else:
+	elif entry["type"] == "note":
 		show_popup(_excerpt(entry["id"]), "", ACTIONS_NOTE, func(c): _note_action(entry, c))
+	else:
+		show_popup(Items.item_name("ddeok"), "", [wallet_text("claim")], func(c):
+			if c == 0:
+				claim_pocket(), true)
+
+
+## Puts the highlight on the pocket's row.
+func select_pocket() -> void:
+	for i in entries.size():
+		if entries[i]["type"] == "ddeok":
+			_entry_select(i)
+
+
+## 지갑에 넣는다: sends the claimable units (GameState.claim_ddeok; the owner saves and says so), or
+## says there are none.
+func claim_pocket() -> void:
+	if not _gs().claim_ddeok():
+		toast(wallet_text("none"))
 
 
 func _heal_action(entry: Dictionary, choice: int) -> void:
@@ -387,6 +434,10 @@ func _input(event: InputEvent) -> void:
 			_popup_select(popup_selected + 1)
 		elif event.is_action_pressed("confirm"):
 			_popup_choose(popup_selected if not popup_choices.is_empty() else -1)
+		elif _popup_cancellable and event is InputEventKey and event.pressed and (event.keycode == KEY_TAB or event.keycode == KEY_ESCAPE):
+			popup_open = false
+			_popup_callback = Callable()
+			_sync_open()
 		else:
 			return
 		get_viewport().set_input_as_handled()

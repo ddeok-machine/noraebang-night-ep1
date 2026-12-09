@@ -43,8 +43,8 @@ static func load_shop(shop_id: String) -> Dictionary:
 				if typeof(e) != TYPE_DICTIONARY:
 					continue
 				var id := str(e.get("item", ""))
-				if not Items.exists(id) or seen.has(id):
-					push_error("Store: shop '%s' lists '%s', which is not an item; ignoring it" % [shop_id, id])
+				if not Items.exists(id) or seen.has(id) or Items.kind(id) in ["pocket", "currency"]:
+					push_error("Store: shop '%s' lists '%s', which is not an item for sale; ignoring it" % [shop_id, id])
 					continue
 				seen[id] = true
 				out["stock"].append({"item": id, "price": maxi(int(e.get("price", 0)), 0), "quantity": maxi(int(e.get("quantity", 0)), 0)})
@@ -155,12 +155,14 @@ static func buy(shop_id: String, item_id: String) -> Dictionary:
 	if problem != "":
 		result["reason"] = problem
 		return result
+	var pocket: Array = gs.inventory["pocket"].duplicate()
 	if cost > 0 and not gs.spend_ddeok(cost):
 		result["reason"] = "not_enough"
 		return result
 	if not gs.give_item(item_id):
 		if cost > 0:
-			gs.add_ddeok(cost)
+			gs.inventory["pocket"] = pocket
+			gs.ddeok_changed.emit(gs.ddeok)
 		result["reason"] = "cannot_equip"
 		return result
 	gs.set_shop_stock(shop_id, item_id, stock_left(shop_id, item_id) - 1)

@@ -16,16 +16,18 @@ signal nunchi_lost(points: int)
 signal fight_lost
 signal state_reset
 signal inventory_changed
+## The wallet answered a claim_ddeok(); the claimed units are already out of the pocket.
+signal ddeok_claim_finished(result: Dictionary)
 
 const STATE_VERSION := "0.4"
-const SAVE_VERSION := 5
+const SAVE_VERSION := 6
 const GAME_ID := "noraebang-night"
 const OUTCOMES: Array[String] = ["revenge", "survival"]
 
 ## What the party checkpoint (Build 6a) keeps: the state a party death puts back.
 const PARTY_KEYS: Array[String] = [
-	"hearts_halves", "nunchi", "ddeok", "secrets_held", "secrets_known_by", "inventory", "notes",
-	"destroyed_notes", "talked", "collected", "dropped",
+	"hearts_halves", "nunchi", "secrets_held", "secrets_known_by", "inventory", "notes",
+	"destroyed_notes", "talked", "collected", "dropped", "ddeok_picked",
 ]
 
 ## Fields listed here survive death_reset(). Empty for now.
@@ -67,7 +69,12 @@ var leaks: Dictionary = {}
 # ── State (saved) ──────────────────────────────────────────────────────
 var hearts_halves: int = DEFAULT_HEARTS_MAX_HALVES
 var nunchi: int = 0
-var ddeok: int = 0
+## DDEOK held: the number of units in the pocket (inventory["pocket"], one source id each).
+var ddeok: int:
+	get:
+		return inventory.get("pocket", []).size()
+## DDEOK sources picked up in this save, spent or not: the dealer never puts them out again.
+var ddeok_picked: Array[String] = []
 var secrets_held: Array[String] = []
 var secrets_known_by: Dictionary = {}  # card -> Array[String] of person ids
 var spawn_seed: int = 0
@@ -100,6 +107,9 @@ var party_snapshot: Dictionary = {}
 ## Items the last end_fight handed over (ids), for the result card. Not saved.
 var last_rewards: Array[String] = []
 
+# ── The wallet (not saved with the game; one per install, user://wallet.json) ──
+var wallet: Wallet = null
+
 # ── Settings (not saved with the game; user://settings.cfg) ────────────
 var settings_path: String = Settings.PATH
 ## "lowest_first" (bandage until none are left, then red medicine) or "highest_first".
@@ -120,6 +130,7 @@ func _ready() -> void:
 	var sandbox := wants_sandbox(user_args, OS.get_cmdline_args())
 	settings_path = Settings.SANDBOX_PATH if sandbox else Settings.PATH
 	quick_heal_order = Settings.load_heal_order(settings_path)
+	wallet = Wallet.Virtual.new(Wallet.SANDBOX_PATH if sandbox else Wallet.PATH)
 	load_data()
 	if sandbox:
 		saves_dir = SANDBOX_SAVES_DIR
@@ -325,25 +336,84 @@ func spend_nunchi(n: int) -> bool:
 	return true
 
 
+## Hands over `n` units that came from no map (dev/<i>): spendable, never claimable.
 func add_ddeok(n: int) -> void:
 	if n <= 0:
 		if n < 0:
 			push_warning("GameState.add_ddeok: n must be >= 0 (got %d)" % n)
 		return
-	ddeok += n
+	var pocket: Array = inventory["pocket"]
+	var i := 0
+	for k in n:
+		while pocket.has("dev/%d" % i):
+			i += 1
+		pocket.append("dev/%d" % i)
+	ddeok_changed.emit(ddeok)
+
+
+## Dev only (--ddeok): the pocket becomes exactly `n` dev units.
+func set_dev_ddeok(n: int) -> void:
+	inventory["pocket"] = []
+	add_ddeok(n)
+	if n <= 0:
+		ddeok_changed.emit(ddeok)
+
+
+## DDEOK found on the map: one unit per source id.
+func pick_up_ddeok(sources: Array) -> void:
+	for s in sources:
+		var id := str(s)
+		if not inventory["pocket"].has(id):
+			inventory["pocket"].append(id)
+		if not ddeok_picked.has(id):
+			ddeok_picked.append(id)
 	ddeok_changed.emit(ddeok)
 
 
 ## Pays `n` DDEOK. False (and nothing changes) if n <= 0 or there is not enough. Only Store.buy calls this.
+## Units that cannot be claimed go first, then the claimable ones; newest first within each.
 func spend_ddeok(n: int) -> bool:
 	if n <= 0:
 		push_warning("GameState.spend_ddeok: n must be > 0 (got %d)" % n)
 		return false
 	if ddeok < n:
 		return false
-	ddeok -= n
+	var pocket: Array = inventory["pocket"]
+	var claimable := claimable_ddeok()
+	var left := n
+	for keep_claimable in [true, false]:
+		for i in range(pocket.size() - 1, -1, -1):
+			if left > 0 and not (keep_claimable and claimable.has(pocket[i])):
+				pocket.remove_at(i)
+				left -= 1
 	ddeok_changed.emit(ddeok)
 	return true
+
+
+## The pocket's units the wallet would take now.
+func claimable_ddeok() -> Array:
+	var claimed := wallet.claimed_sources() if wallet != null else PackedStringArray()
+	return inventory.get("pocket", []).filter(func(s): return Wallet.is_claimable_source(s) and not claimed.has(s))
+
+
+## Sends the claimable units to the wallet. False when there are none. ddeok_claim_finished follows:
+## the wallet has written by then, and the claimed units have left the pocket.
+func claim_ddeok() -> bool:
+	var send := claimable_ddeok()
+	if send.is_empty() or wallet == null:
+		return false
+	wallet.claim_finished.connect(_on_claim_finished, CONNECT_ONE_SHOT)
+	wallet.claim(send)
+	return true
+
+
+func _on_claim_finished(result: Dictionary) -> void:
+	var claimed: Array = result.get("claimed", [])
+	if not claimed.is_empty():
+		inventory["pocket"] = inventory["pocket"].filter(func(s): return not claimed.has(s))
+		ddeok_changed.emit(ddeok)
+		inventory_changed.emit()
+	ddeok_claim_finished.emit(result)
 
 
 ## Sets what a shop has left of one item. Only Store.buy calls this.
@@ -423,6 +493,7 @@ func retry_fight() -> bool:
 		inventory_changed.emit()
 	hearts_changed.emit(hearts_halves)
 	nunchi_changed.emit(nunchi)
+	ddeok_changed.emit(ddeok)
 	return true
 
 
@@ -635,7 +706,6 @@ func _default_state() -> Dictionary:
 	return {
 		"hearts_halves": hearts_max_halves,
 		"nunchi": 0,
-		"ddeok": 0,
 		"secrets_held": hand.duplicate(),
 		"secrets_known_by": {},
 		"spawn_seed": 0,
@@ -645,6 +715,7 @@ func _default_state() -> Dictionary:
 		"inventory": Inventory.empty(),
 		"destroyed_notes": _str_array([]),
 		"dropped": [],
+		"ddeok_picked": _str_array([]),
 		"shop_stock": Store.starting_stock_all(),
 		"talked": _str_array([]),
 		"owned_items": _str_array([]),
@@ -821,6 +892,8 @@ func _migrate(state: Dictionary, from_version: int) -> Dictionary:
 			return _migrate_3_to_4(state)
 		4:
 			return _migrate_4_to_5(state)
+		5:
+			return _migrate_5_to_6(state)
 	push_error("GameState: no migration from save version %d" % from_version)
 	return state
 
@@ -859,6 +932,32 @@ func _migrate_4_to_5(state: Dictionary) -> Dictionary:
 	return state
 
 
+## Version 6 made DDEOK units in the pocket: a balance of N becomes N units legacy/<i> (spendable,
+## never claimable), in the live inventory and in both snapshots. A v5 fight snapshot did not hold
+## DDEOK (none can be spent in a fight), so it gets the live pocket.
+func _migrate_5_to_6(state: Dictionary) -> Dictionary:
+	var pocket := _legacy_units(state.get("ddeok", 0))
+	if typeof(state.get("inventory")) != TYPE_DICTIONARY:
+		state["inventory"] = Inventory.empty()
+	state["inventory"]["pocket"] = pocket
+	var fight = state.get("fight_snapshot")
+	if typeof(fight) == TYPE_DICTIONARY and typeof(fight.get("inventory")) == TYPE_DICTIONARY:
+		fight["inventory"]["pocket"] = pocket.duplicate()
+	var party = state.get("party_snapshot")
+	if typeof(party) == TYPE_DICTIONARY and typeof(party.get("inventory")) == TYPE_DICTIONARY:
+		party["inventory"]["pocket"] = _legacy_units(party.get("ddeok", 0))
+		party.erase("ddeok")
+	state.erase("ddeok")
+	return state
+
+
+func _legacy_units(balance: Variant) -> Array:
+	var out: Array = []
+	for i in maxi(_as_int(balance, 0), 0):
+		out.append("legacy/%d" % i)
+	return out
+
+
 ## Fill missing keys with defaults, drop unknown keys, check types, clamp, dedupe.
 func _normalize(raw: Dictionary) -> Dictionary:
 	var out := _default_state()
@@ -871,8 +970,6 @@ func _normalize(raw: Dictionary) -> Dictionary:
 				out[key] = clampi(_as_int(v, out[key]), 0, hearts_max_halves)
 			"nunchi":
 				out[key] = clampi(_as_int(v, out[key]), 0, nunchi_cap)
-			"ddeok":
-				out[key] = maxi(_as_int(v, out[key]), 0)
 			"spawn_seed":
 				out[key] = _as_int(v, out[key])
 			"progress", "current_boss":
@@ -887,7 +984,7 @@ func _normalize(raw: Dictionary) -> Dictionary:
 			"secrets_held":
 				if typeof(v) == TYPE_ARRAY:
 					out[key] = _only_hand(_str_array(v))
-			"notes", "talked", "owned_items", "codex", "destroyed_notes":
+			"notes", "talked", "owned_items", "codex", "destroyed_notes", "ddeok_picked":
 				if typeof(v) == TYPE_ARRAY:
 					out[key] = _str_array(v)
 			"inventory":

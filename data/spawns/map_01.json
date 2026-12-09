@@ -1,4 +1,5 @@
 {
+	"act": "act1",
 	"map": "map_01",
 	"_comment": "Damage is in halves (1 = half a heart, 2 = a whole heart). Trap weight decides how often a spot's trap is dealt; the half-heart traps carry most of the weight so about 80% of dealt traps cost half a heart.",
 	"budgets": {
